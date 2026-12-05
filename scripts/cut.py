@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from net import network_error, online, wait_for_internet
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 EDGE_S = 2.5                 # skip studio logos / end cards
@@ -41,8 +43,27 @@ def download(src):
            else "bv*[height<=1080][ext=mp4]/bv*[height<=1080]")
     # YouTube only serves the HD streams after a JavaScript challenge: yt-dlp solves it with Node (preinstalled on
     # GitHub runners) and its own solver script. Without them only ~360-720p is offered.
-    run([sys.executable, "-m", "yt_dlp", "--js-runtimes", "node", "--remote-components", "ejs:github",
-         "-f", fmt, "--merge-output-format", "mp4", "--no-playlist", "-o", str(out), src["url"]])
+    # A stalled connection once hung a batch for good (0 bytes, no error): drop a silent socket after 30 s, retry a
+    # few times, and give up on the clip after 10 min so the batch moves on instead of freezing overnight.
+    cmd = [sys.executable, "-m", "yt_dlp", "--js-runtimes", "node", "--remote-components", "ejs:github",
+           "--socket-timeout", "30", "--retries", "5", "--fragment-retries", "5",
+           "-f", fmt, "--merge-output-format", "mp4", "--no-playlist", "-o", str(out), src["url"]]
+    print("+", " ".join(cmd), flush=True)
+    # The home connection drops for minutes at a time, and a failed clip is marked used for good. So a failure while
+    # the PC is offline is NOT the clip's fault: wait for the internet to come back and try again. Only a failure
+    # with the internet up (removed video, region block, broken stream) counts against the clip.
+    for attempt in range(1, 5):
+        try:
+            subprocess.run(cmd, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=600)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            err = (getattr(e, "stderr", "") or "").strip()[-300:]
+            print(f"download attempt {attempt} failed: {err or type(e).__name__}", flush=True)
+            if online() and not network_error(err):
+                raise
+            if attempt == 4 or not wait_for_internet():
+                raise
     tag.write_text(src["id"])
     return out
 

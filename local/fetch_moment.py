@@ -59,6 +59,7 @@ def main():
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--top-up", type=int, default=0,
                     help="instead of --count: queue only as many as needed to have this many waiting")
+    ap.add_argument("--unuse", nargs="*", default=[], help="video ids to take back out of used.json first")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="kakarotz_queue_"))
     clips = tmp / "clips"
@@ -73,9 +74,18 @@ def main():
         if count == 0:
             return
         made, failed = 0, 0
+        if a.unuse and used_path.exists():           # give clips burned by a dropped connection another chance
+            used = json.loads(used_path.read_text(encoding="utf-8"))
+            used_path.write_text(json.dumps([u for u in used if u not in a.unuse], indent=1), encoding="utf-8")
+            if subprocess.run(["git", "commit", "-q", "-am", f"Re-allow {', '.join(a.unuse)}"], cwd=clips).returncode == 0:
+                print(f"re-allowed {a.unuse}", flush=True)
         for _ in range(count):
-            # find.py exits non-zero when every official clip has been used: the library is done, stop cleanly
-            if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path)]).returncode:
+            # find.py: exit 1 = every official clip used (library done); exit 2 = PC offline (stop, try later)
+            rc = subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path)]).returncode
+            if rc == 2:
+                print("the PC is offline and stayed offline - stopping; run again later", flush=True)
+                break
+            if rc:
                 print("no unused official clip left - library complete", flush=True)
                 break
             src = json.loads((WORK / "source.json").read_text(encoding="utf-8"))

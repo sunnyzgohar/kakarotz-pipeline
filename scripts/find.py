@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from net import network_error, online, wait_for_internet
+
 ROOT = Path(__file__).resolve().parent.parent
 OFFICIAL = {
     "Toei Animation (JP)": "UCLhgIX2L5ZCaWdlaxR_oTAg",
@@ -44,12 +46,19 @@ def kind_of(title):
 
 def list_channel(cid, query):
     url = f"https://www.youtube.com/channel/{cid}/search?query={query}"
-    r = subprocess.run([sys.executable, "-m", "yt_dlp", "--flat-playlist", "-J", "--playlist-end", "200", url],
-                       capture_output=True, text=True, encoding="utf-8")
-    if r.returncode != 0 or not r.stdout.strip():
+    # A listing that fails because the PC is offline would leave a partial catalogue, and the pick would come from
+    # whatever few clips were listed - so when offline, wait for the internet and list again.
+    for attempt in range(1, 4):
+        r = subprocess.run([sys.executable, "-m", "yt_dlp", "--flat-playlist", "-J", "--playlist-end", "200", url],
+                           capture_output=True, text=True, encoding="utf-8")
+        if r.returncode == 0 and r.stdout.strip():
+            return json.loads(r.stdout).get("entries") or []
         print(f"  could not list {cid} / {query}: {r.stderr.strip()[-160:]}", flush=True)
-        return []
-    return json.loads(r.stdout).get("entries") or []
+        if attempt == 3 or (online() and not network_error(r.stderr)) or not wait_for_internet():
+            break
+    if not online():
+        raise SystemExit(2)                      # offline: stop rather than pick from a partial catalogue
+    return []
 
 
 def main():
