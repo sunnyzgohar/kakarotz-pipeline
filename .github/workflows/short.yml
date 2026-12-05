@@ -77,16 +77,7 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/refs"
       - name: 5. Render the vertical Short
         run: python -u scripts/render.py
-      - name: Mark the moment as made (moves it out of the queue)
-        run: |
-          cd clips
-          git config user.name "kakarotz-bot"
-          git config user.email "kakarotz-bot@users.noreply.github.com"
-          mkdir -p done
-          git mv "queue/${{ steps.pick.outputs.item }}" "done/${{ steps.pick.outputs.item }}"
-          git rm -q "done/${{ steps.pick.outputs.item }}/moment.mp4"
-          git commit -q -m "Made a Short from ${{ steps.pick.outputs.item }}"
-          git pull -q --rebase && git push -q
+      # save the Short FIRST, so a bookkeeping hiccup can never lose a finished video
       - uses: actions/upload-artifact@v4
         with:
           name: kakarotz-short
@@ -95,3 +86,14 @@ jobs:
             work/script.json
             work/source.json
           retention-days: 1
+      - name: Mark the moment as made (moves it out of the queue)
+        run: |
+          cd clips
+          git config user.name "kakarotz-bot"
+          git config user.email "kakarotz-bot@users.noreply.github.com"
+          item="${{ steps.pick.outputs.item }}"
+          mkdir -p "done/$item"
+          git mv "queue/$item/source.json" "done/$item/source.json"   # keep the record, drop the footage
+          git rm -r -q -f "queue/$item"
+          git commit -q -m "Made a Short from $item"
+          git pull -q --rebase && git push -q
