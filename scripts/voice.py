@@ -12,6 +12,7 @@ to time captions and the cut from the anchor clip to the commentary.
 import argparse
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -58,6 +59,7 @@ def kokoro_engine(models_dir):
     speed = {"calm": 1.0, "excited": 1.12, "curious": 1.0, "intense": 1.15, "sad": 0.9, "suspense": 0.92}
 
     def speak(text, mood):
+        text = re.sub(r"\[[a-z-]+\]\s*", "", text)          # Kokoro can't do OmniVoice sound tags
         audio, sr = k.create(text, voice="am_michael", speed=speed.get(mood, 1.0), lang="en-us")
         if sr != SR:
             idx = np.linspace(0, len(audio) - 1, int(len(audio) * SR / sr))

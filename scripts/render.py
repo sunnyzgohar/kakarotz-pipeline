@@ -123,7 +123,7 @@ def main():
     cap_top = CLIP_Y + clip_h + 70
     k = 0
     for ln, st in zip(lines, starts):
-        parts = chunks(ln["text"])
+        parts = chunks(re.sub(r"\[[a-z-]+\]\s*", "", ln["text"]))   # sound tags are spoken, never shown
         weights = [len(c) + 2 for c in parts]
         t = st
         for c in parts:

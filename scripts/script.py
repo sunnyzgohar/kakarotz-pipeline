@@ -117,7 +117,9 @@ def describe(model, title):
            "waist = Super Saiyan 3)\n- red hair, slimmer build = Super Saiyan God\n- SILVER/white hair with silver eyes "
            "= Ultra Instinct (Mastered)\n- BLACK hair with silver eyes and a silver-blue aura = Ultra Instinct Sign\n"
            "- black hair, no aura = base form\nNever call blue hair Ultra Instinct. If the hair colour is unclear, "
-           "do not name a form.")
+           "do not name a form.\n"
+           "Describe only what you clearly see. Smoke or dust is NOT an energy blast; coloured clothing is NOT "
+           "an aura. Only call something a beam or blast if you see a bright, glowing projectile.")
     if arc:
         msg += (f"\nThis clip is from the {arc} arc. Characters in it look like this:\n"
                 + "\n".join(f"- {n}: {d}" for n, d in cast.items())
@@ -147,8 +149,14 @@ Rules:
   technique names, numbers, episode facts or "hidden details". When unsure, give an opinion instead.
 - The form or character named in WHAT IS ON SCREEN is authoritative.
 - Talk about the scene only; never mention music, songs, trailers, subtitles or the upload.
-- Spoken English with contractions. No hashtags, emojis or stage directions.
-- Each line gets ONE mood that fits it: {moods}.
+- It must sound like a real fan reacting LIVE, not someone reading: fragments, exclamations, "oh", "no way",
+  "come on", "look at that". Use ! where you'd raise your voice.
+- SOUND TAGS make it human. Put at most ONE per line, at the very start, only where it fits:
+  [surprise-oh] [surprise-wa] [surprise-ah] (shock or awe), [laughter] (cocky or funny moment), [sigh] (sad or
+  weary), [question-en] (only on the final question). REACTIONS should usually start with a surprise tag.
+- Spoken English with contractions. No hashtags, emojis or stage directions (tags above are the only exception).
+- Each line gets ONE mood: {moods}. HOOK: intense, suspense, excited or curious. REACTIONS: excited or intense
+  (sad only if the scene is a loss). QUESTION: curious.
 - Also write: a title under 60 characters naming the moment or a "vs" (no lies), and 2-4 words of big text that
   sits above the clip for the whole Short (a punchy label, not a sentence).
 
@@ -164,6 +172,7 @@ episode fact, a "hidden detail", a wrong arc, a character or form that is not th
 feelings and hype are NOT claims - leave those lines exactly as they are. Most lines should stay unchanged.
 A rewritten line keeps its mood, length and punchy spoken style; do not turn it into "I feel..." or "I wonder...".
 Line 0 is the HOOK: if you must change it, keep it a bold, arguable take - never make it vaguer or softer.
+Keep sound tags like [surprise-oh] or [laughter] exactly where they are.
 Also remove any mention of music, songs, openings or trailers.
 
 Reply with the full corrected script as JSON only, same shape, plus "changed": [indices of rewritten lines].
@@ -177,6 +186,36 @@ def plain(text):
                  ("‘", "'"), ("“", '"'), ("”", '"'), ("…", "...")):
         text = text.replace(a, b)
     return re.sub(r"\s+", " ", text).strip()
+
+
+TAG = re.compile(r"\[[a-z]+(?:-[a-z]+)?\]\s*")
+ALLOWED_TAGS = {"[laughter]", "[sigh]", "[question-en]", "[surprise-ah]", "[surprise-oh]", "[surprise-wa]"}
+
+
+def shape(lines):
+    """Make delivery follow the scene, whatever the model returned: reactions are excited/intense and open with a
+    surprise sound, the question is curious; unknown tags are dropped and at most one tag leads each line."""
+    last = len(lines) - 1
+    for i, ln in enumerate(lines):
+        text = plain(ln["text"])
+        tags = [t.strip() for t in TAG.findall(text) if t.strip() in ALLOWED_TAGS]
+        body = TAG.sub("", text).strip()
+        mood = ln.get("mood", "calm")
+        if 0 < i < last:                         # reaction on an action peak
+            if mood not in ("excited", "intense", "sad"):
+                mood = "excited"
+            if not tags:
+                tags = ["[surprise-oh]"] if mood != "sad" else ["[sigh]"]
+            if not body.endswith(("!", "?", ".")):
+                body += "!"
+        elif i == last:
+            mood = "curious"
+            tags = [t for t in tags if t == "[question-en]"]
+        elif mood in ("calm", "sad"):
+            mood = "intense"
+        ln["mood"] = mood
+        ln["text"] = (tags[0] + " " + body) if tags else body
+        ln["caption"] = body                     # what is shown on screen: no tags
 
 
 def main():
@@ -227,9 +266,8 @@ def main():
             s["title"] = fixed.get("title", s["title"])
     except (KeyError, json.JSONDecodeError) as e:
         print(f"fact-check pass unusable ({e}); keeping the draft", flush=True)
-    for ln in s["lines"]:
-        ln["text"] = plain(ln["text"])
-    s["title"], s["screen_text"] = plain(s["title"]), plain(s["screen_text"])
+    shape(s["lines"])
+    s["title"], s["screen_text"] = plain(TAG.sub("", s["title"])), plain(TAG.sub("", s["screen_text"]))
     s["words"] = sum(len(ln["text"].split()) for ln in s["lines"])
     print(f"fact-check rewrote lines: {s.get('changed_by_factcheck', [])}", flush=True)
     (WORK / "script.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
