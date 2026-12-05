@@ -64,6 +64,8 @@ def main():
                 dur = e.get("duration") or 0
                 if not any(k in title.lower() for k in KEYWORDS) or not (MIN_S <= dur <= MAX_S):
                     continue
+                if "#shorts" in title.lower() or "/shorts/" in (e.get("url") or ""):
+                    continue                     # already-vertical Shorts would be a thin strip in layout A
                 kind = kind_of(title)
                 found[e["id"]] = {"id": e["id"], "title": title, "duration": dur, "views": e.get("view_count") or 0,
                                   "channel": name, "kind": kind,

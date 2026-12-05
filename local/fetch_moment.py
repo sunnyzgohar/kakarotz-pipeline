@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +32,17 @@ REPO = "https://github.com/sunnyzgohar/kakarotz-clips"
 def sh(cmd, cwd=None):
     print("+", " ".join(str(c) for c in cmd), flush=True)
     subprocess.run(cmd, check=True, cwd=cwd)
+
+
+def push(clips):
+    """The GitHub job moves used moments out of the queue while a batch runs, so sync first; retry on a flaky line."""
+    for attempt in range(5):
+        pulled = subprocess.run(["git", "pull", "-q", "--rebase"], cwd=clips).returncode == 0
+        if pulled and subprocess.run(["git", "push", "-q"], cwd=clips).returncode == 0:
+            return
+        print(f"push attempt {attempt + 1} failed, retrying in 30 s", flush=True)
+        time.sleep(30)
+    raise SystemExit("could not push the queue after 5 attempts")
 
 
 def wipe(path):
@@ -91,12 +103,12 @@ def main():
             print(f"queued {item.name}: {src['title']} ({made} so far)", flush=True)
             wipe(WORK)                           # this clip's download is no longer needed
             if made % 5 == 0:                    # save progress: a dropped line can't lose hours of work
-                sh(["git", "push", "-q"], cwd=clips)
+                push(clips)
         if failed:
             sh(["git", "add", "used.json"], cwd=clips)
             subprocess.run(["git", "commit", "-q", "-m", f"Skip {failed} clips that failed to download"], cwd=clips)
         print(f"queued {made}, skipped {failed}", flush=True)
-        sh(["git", "push", "-q"], cwd=clips)
+        push(clips)
         print("pushed to the private clips repo - the GitHub Short job will use the oldest queued moment", flush=True)
     finally:
         wipe(WORK)
