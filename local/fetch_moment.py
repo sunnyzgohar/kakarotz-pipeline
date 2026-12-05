@@ -45,6 +45,8 @@ def wipe(path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=1)
+    ap.add_argument("--top-up", type=int, default=0,
+                    help="instead of --count: queue only as many as needed to have this many waiting")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="kakarotz_queue_"))
     clips = tmp / "clips"
@@ -53,10 +55,27 @@ def main():
         sh(["git", "config", "user.name", "Sunny Gohar"], cwd=clips)
         sh(["git", "config", "user.email", "sunnyzgohar@users.noreply.github.com"], cwd=clips)
         used_path = clips / "used.json"
-        for _ in range(a.count):
-            sh([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path)])
-            sh([sys.executable, "-u", str(ROOT / "scripts" / "cut.py")])
+        waiting = len([d for d in (clips / "queue").glob("*") if d.is_dir()]) if (clips / "queue").exists() else 0
+        count = max(0, a.top_up - waiting) if a.top_up else a.count
+        print(f"{waiting} moment(s) waiting in the queue; queueing {count} more", flush=True)
+        if count == 0:
+            return
+        made, failed = 0, 0
+        for _ in range(count):
+            # find.py exits non-zero when every official clip has been used: the library is done, stop cleanly
+            if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path)]).returncode:
+                print("no unused official clip left - library complete", flush=True)
+                break
             src = json.loads((WORK / "source.json").read_text(encoding="utf-8"))
+            if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "cut.py")]).returncode:
+                # one bad clip (removed video, region block, broken stream) must not stop a long batch:
+                # mark it used so it is never picked again, and move on
+                failed += 1
+                print(f"skipping {src['id']} ({src['title'][:50]}): download or cut failed", flush=True)
+                used = json.loads(used_path.read_text(encoding="utf-8")) if used_path.exists() else []
+                used_path.write_text(json.dumps(used + [src["id"]], indent=1), encoding="utf-8")
+                wipe(WORK)
+                continue
             item = clips / "queue" / f"{datetime.datetime.now():%Y%m%d_%H%M%S}_{src['id']}"
             (item / "frames").mkdir(parents=True)
             shutil.copy2(WORK / "moment.mp4", item / "moment.mp4")
@@ -68,8 +87,15 @@ def main():
             used_path.write_text(json.dumps(used, indent=1), encoding="utf-8")
             sh(["git", "add", "-A", "queue", "used.json"], cwd=clips)
             sh(["git", "commit", "-q", "-m", f"Queue moment: {src['title'][:60]}"], cwd=clips)
-            print(f"queued {item.name}: {src['title']}", flush=True)
+            made += 1
+            print(f"queued {item.name}: {src['title']} ({made} so far)", flush=True)
             wipe(WORK)                           # this clip's download is no longer needed
+            if made % 5 == 0:                    # save progress: a dropped line can't lose hours of work
+                sh(["git", "push", "-q"], cwd=clips)
+        if failed:
+            sh(["git", "add", "used.json"], cwd=clips)
+            subprocess.run(["git", "commit", "-q", "-m", f"Skip {failed} clips that failed to download"], cwd=clips)
+        print(f"queued {made}, skipped {failed}", flush=True)
         sh(["git", "push", "-q"], cwd=clips)
         print("pushed to the private clips repo - the GitHub Short job will use the oldest queued moment", flush=True)
     finally:

@@ -105,7 +105,7 @@ def main():
     vf = "scale=1080:-2:flags=lanczos" if src["kind"] == "scene" else \
         "crop=iw*0.90:ih*0.82:iw*0.05:ih*0.05,scale=1080:-2:flags=lanczos"
     cmd = ["ffmpeg", "-y", "-ss", f"{start:.2f}", "-t", f"{length:.2f}", "-i", str(video), "-vf",
-           vf + ",fps=30,format=yuv420p,setsar=1", "-c:v", "libx264", "-preset", "medium", "-crf", "17"]
+           vf + ",fps=30,format=yuv420p,setsar=1", "-c:v", "libx264", "-preset", "medium", "-crf", "20"]
     cmd += (["-c:a", "aac", "-b:a", "192k", "-ar", "48000"] if src["audio"] == "original" else ["-an"])
     run(cmd + [str(WORK / "moment.mp4")])
 

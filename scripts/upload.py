@@ -8,8 +8,10 @@ Description carries: the source credit (official upload + link), an honest note 
 the owner's own voice (and YouTube's synthetic-media flag is set), and the credit line the voice model's licence
 requires ("Built with Higgs Materials ...").
 """
+import datetime
 import json
 import os
+import random
 import re
 from pathlib import Path
 
@@ -22,6 +24,22 @@ WORK = ROOT / "work"
 HIGGS = ("Built with Higgs Materials licensed from Boson AI USA, Inc., Copyright Boson AI USA, Inc., All Rights "
          "Reserved and Meta Llama 3 licensed under the Meta Llama 3 Community License, Copyright Meta Platforms, "
          "Inc., All Rights Reserved.")
+
+
+def publish_time(slot, delay_hours, jitter_min=35):
+    """2 Shorts a day (owner's choice): each scheduled run aims at its own daily slot (e.g. "14:00" UTC), shifted by
+    up to +-35 min so posting times vary naturally. If the run started late (GitHub delays scheduled runs), publish
+    1 h-1 h 20 min after upload instead - never in the past. Manual runs: delay_hours after upload."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if slot:
+        h, m = (int(x) for x in slot.split(":"))
+        target = now.replace(hour=h, minute=m, second=0, microsecond=0) + datetime.timedelta(
+            minutes=random.randint(-jitter_min, jitter_min))
+        if target < now + datetime.timedelta(hours=1):
+            target = now + datetime.timedelta(minutes=60 + random.randint(0, 20))
+    else:
+        target = now + datetime.timedelta(hours=delay_hours)
+    return target.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def main():
@@ -53,11 +71,23 @@ def main():
         "",
         "Voice: " + HIGGS,
     ])
+    status = {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True}
+    # Owner's choice (2026-12-05): publish automatically - but only after the quality gate passed, and with a delay
+    # (YouTube's own scheduler flips private -> public at publishAt) so a glance at Studio can still stop it.
+    check_path = WORK / "check.json"
+    check = json.loads(check_path.read_text(encoding="utf-8")) if check_path.exists() else {"ok": False,
+                                                                                            "problems": ["not checked"]}
+    auto = os.environ.get("AUTO_PUBLISH", "") == "1"
+    publish_at = None
+    if auto and check["ok"]:
+        publish_at = publish_time(os.environ.get("PUBLISH_SLOT_UTC", ""),
+                                  float(os.environ.get("PUBLISH_DELAY_HOURS", "2")))
+        status["publishAt"] = publish_at
     body = {
         "snippet": {"title": title, "description": desc, "categoryId": "1", "defaultLanguage": "en",
                     "defaultAudioLanguage": "en",
                     "tags": ["Dragon Ball", "Dragon Ball Super", "Goku", "anime", "shorts", "Kakarotz"]},
-        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
+        "status": status,
     }
     media = MediaFileUpload(str(WORK / "short.mp4"), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
     req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
@@ -66,7 +96,15 @@ def main():
         _, resp = req.next_chunk()
     vid = resp["id"]
     (WORK / "uploaded.json").write_text(json.dumps({"video_id": vid, "title": title}), encoding="utf-8")
-    print(f"uploaded PRIVATE to Kakarotz: {title} -> https://youtu.be/{vid} (publish it in YouTube Studio)", flush=True)
+    if publish_at:
+        print(f"uploaded to Kakarotz: {title} -> https://youtu.be/{vid} - goes PUBLIC by itself at {publish_at} UTC",
+              flush=True)
+    elif auto:
+        print(f"uploaded PRIVATE and HELD (quality check: {'; '.join(check['problems'])}) -> https://youtu.be/{vid}",
+              flush=True)
+    else:
+        print(f"uploaded PRIVATE to Kakarotz: {title} -> https://youtu.be/{vid} (publish it in YouTube Studio)",
+              flush=True)
 
 
 if __name__ == "__main__":
