@@ -1,0 +1,73 @@
+"""Step 6 - upload the Short to the KAKAROTZ channel as PRIVATE. The owner watches it in YouTube Studio and
+publishes it by hand; nothing goes public automatically.
+
+Login: env YOUTUBE_TOKEN_JSON (an authorized-user token for the Kakarotz channel, made once on the owner's PC with
+the 'Grandma Pipeline' Google app). The upload refuses to run if the token belongs to any other channel.
+
+Description carries: the source credit (official upload + link), an honest note that the voice is an AI clone of
+the owner's own voice (and YouTube's synthetic-media flag is set), and the credit line the voice model's licence
+requires ("Built with Higgs Materials ...").
+"""
+import json
+import os
+import re
+from pathlib import Path
+
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / "work"
+HIGGS = ("Built with Higgs Materials licensed from Boson AI USA, Inc., Copyright Boson AI USA, Inc., All Rights "
+         "Reserved and Meta Llama 3 licensed under the Meta Llama 3 Community License, Copyright Meta Platforms, "
+         "Inc., All Rights Reserved.")
+
+
+def main():
+    raw = os.environ.get("YOUTUBE_TOKEN_JSON", "").strip()
+    if not raw:
+        raise SystemExit("YOUTUBE_TOKEN_JSON is not set")
+    info = json.loads(raw)
+    creds = Credentials.from_authorized_user_info(info, info.get("scopes"))
+    yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+    me = yt.channels().list(part="snippet", mine=True).execute()["items"][0]
+    if "kakarotz" not in me["snippet"]["title"].lower():
+        raise SystemExit(f"refusing: this login belongs to '{me['snippet']['title']}', not Kakarotz")
+
+    script = json.loads((WORK / "script.json").read_text(encoding="utf-8"))
+    src = json.loads((WORK / "source.json").read_text(encoding="utf-8"))
+    title = re.sub(r"\s+", " ", script["title"]).strip()[:90] + " #shorts"
+    hook = re.sub(r"\[[a-z-]+\]\s*", "", script["lines"][0]["text"])
+    question = re.sub(r"\[[a-z-]+\]\s*", "", script["lines"][-1]["text"])
+    desc = "\n".join([
+        hook,
+        "",
+        question + " Tell me in the comments!",
+        "",
+        f"Official clip: {src['title']} - {src['channel']}",
+        src["url"],
+        "Commentary by Kakarotz. The narration is an AI clone of my own voice.",
+        "",
+        "#DragonBall #DragonBallSuper #Goku #anime #shorts",
+        "",
+        "Voice: " + HIGGS,
+    ])
+    body = {
+        "snippet": {"title": title, "description": desc, "categoryId": "1", "defaultLanguage": "en",
+                    "defaultAudioLanguage": "en",
+                    "tags": ["Dragon Ball", "Dragon Ball Super", "Goku", "anime", "shorts", "Kakarotz"]},
+        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True},
+    }
+    media = MediaFileUpload(str(WORK / "short.mp4"), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
+    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = None
+    while resp is None:
+        _, resp = req.next_chunk()
+    vid = resp["id"]
+    (WORK / "uploaded.json").write_text(json.dumps({"video_id": vid, "title": title}), encoding="utf-8")
+    print(f"uploaded PRIVATE to Kakarotz: {title} -> https://youtu.be/{vid} (publish it in YouTube Studio)", flush=True)
+
+
+if __name__ == "__main__":
+    main()

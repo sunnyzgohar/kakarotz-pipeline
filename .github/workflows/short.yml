@@ -1,7 +1,7 @@
 # Make one Kakarotz Short: official clip -> strongest moment -> script -> owner's cloned voice -> vertical render.
-# MANUAL for now (Actions -> "Make a Short" -> Run workflow). No upload yet: the finished Short is a 1-day artifact
-# for the owner to watch. This repo is PUBLIC (unlimited free minutes): secrets stay encrypted, but logs and
-# artifacts are visible, so nothing personal is ever printed and artifacts expire after a day.
+# MANUAL for now (Actions -> "Make a Short" -> Run workflow). The Short is uploaded PRIVATE to Kakarotz; the owner
+# publishes it in YouTube Studio. This repo is PUBLIC (unlimited free minutes): secrets stay encrypted, but logs and
+# artifacts are visible - so nothing personal is printed, and the video is only kept as an artifact if upload fails.
 name: Make a Short
 
 on:
@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg   # not on current runner images
           pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet omnivoice soundfile numpy pillow yt-dlp
+          pip install --quiet omnivoice soundfile numpy pillow yt-dlp google-api-python-client google-auth
           node --version   # yt-dlp needs a JS runtime for HD YouTube streams
       # Steps 1-2 (find + cut) run on the owner's PC (local/fetch_moment.py): YouTube refuses downloads from
       # data-centre machines, and this project does not work around that. The PC queues each cut moment in the
@@ -77,8 +77,14 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/refs"
       - name: 5. Render the vertical Short
         run: python -u scripts/render.py
-      # save the Short FIRST, so a bookkeeping hiccup can never lose a finished video
+      - name: 6. Upload PRIVATE to Kakarotz
+        id: upload
+        env:
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+        run: python -u scripts/upload.py
+      # only if the upload failed: keep the finished Short for a day so the work is not lost
       - uses: actions/upload-artifact@v4
+        if: failure() && steps.upload.outcome == 'failure'
         with:
           name: kakarotz-short
           path: |
