@@ -53,7 +53,8 @@ def list_channel(cid, query):
 
 
 def main():
-    used_path = ROOT / "state" / "used.json"
+    # the list of already-used clips lives with the queue (private clips repo) when the PC fetcher passes it in
+    used_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "state" / "used.json"
     used = set(json.loads(used_path.read_text(encoding="utf-8"))) if used_path.exists() else set()
     found = {}
     for name, cid in OFFICIAL.items():

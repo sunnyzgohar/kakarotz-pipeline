@@ -29,10 +29,25 @@ jobs:
           pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install --quiet omnivoice soundfile numpy pillow yt-dlp
           node --version   # yt-dlp needs a JS runtime for HD YouTube streams
-      - name: 1. Find an official clip
-        run: python -u scripts/find.py
-      - name: 2. Cut the strongest moment
-        run: python -u scripts/cut.py
+      # Steps 1-2 (find + cut) run on the owner's PC (local/fetch_moment.py): YouTube refuses downloads from
+      # data-centre machines, and this project does not work around that. The PC queues each cut moment in the
+      # PRIVATE repo kakarotz-clips; this job takes the oldest one.
+      - name: Get the private moment queue
+        uses: actions/checkout@v4
+        with:
+          repository: sunnyzgohar/kakarotz-clips
+          ssh-key: ${{ secrets.CLIPS_DEPLOY_KEY }}
+          path: clips
+      - name: 1-2. Take the oldest queued moment
+        id: pick
+        run: |
+          item=$(ls -d clips/queue/*/ 2>/dev/null | sort | head -1)
+          if [ -z "$item" ]; then echo "The queue is empty - run local/fetch_moment.py on the PC first."; exit 1; fi
+          mkdir -p work/frames
+          cp "$item/moment.mp4" "$item/source.json" work/
+          cp "$item"/frames/*.jpg work/frames/
+          echo "item=$(basename "$item")" >> "$GITHUB_OUTPUT"
+          python -c "import json; s=json.load(open('work/source.json', encoding='utf-8')); print('moment:', s['title'], '|', s['kind'], '| audio', s['audio'])"
       - name: 3. Write the script
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -62,6 +77,16 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/refs"
       - name: 5. Render the vertical Short
         run: python -u scripts/render.py
+      - name: Mark the moment as made (moves it out of the queue)
+        run: |
+          cd clips
+          git config user.name "kakarotz-bot"
+          git config user.email "kakarotz-bot@users.noreply.github.com"
+          mkdir -p done
+          git mv "queue/${{ steps.pick.outputs.item }}" "done/${{ steps.pick.outputs.item }}"
+          git rm -q "done/${{ steps.pick.outputs.item }}/moment.mp4"
+          git commit -q -m "Made a Short from ${{ steps.pick.outputs.item }}"
+          git pull -q --rebase && git push -q
       - uses: actions/upload-artifact@v4
         with:
           name: kakarotz-short
