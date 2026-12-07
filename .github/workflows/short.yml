@@ -1,6 +1,6 @@
 # Make one Kakarotz Short: official clip -> strongest moment -> script -> owner's cloned voice -> vertical render.
-# Twice daily (and manual). Owner's choice: auto-publish - each Short is scheduled public at its slot, but only if
-# scripts/check.py passes; otherwise it is held private for the owner. This repo is PUBLIC (unlimited free minutes): secrets stay encrypted, but logs and
+# Twice daily (and manual). Owner's choice: auto-publish (repo variable AUTO_PUBLISH=1) - each Short is scheduled
+# public at its slot, but only if scripts/check.py passes; otherwise it is held private for the owner. This repo is PUBLIC (unlimited free minutes): secrets stay encrypted, but logs and
 # artifacts are visible - so nothing personal is printed, and the video is only kept as an artifact if upload fails.
 name: Make a Short
 
@@ -88,7 +88,9 @@ jobs:
         id: upload
         env:
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
-          AUTO_PUBLISH: "1"
+          # Repo variable, so the owner's pause/resume needs no code push: gh variable set AUTO_PUBLISH --body 1
+          # Missing = paused (private). Paused 2026-12-07 while the script format is reworked.
+          AUTO_PUBLISH: ${{ vars.AUTO_PUBLISH || '0' }}
           PUBLISH_DELAY_HOURS: "2"     # manual runs
           PUBLISH_SLOT_UTC: ${{ github.event.schedule == '0 9 * * *' && '14:00' || (github.event.schedule == '0 15 * * *' && '20:00' || '') }}
         run: python -u scripts/upload.py
