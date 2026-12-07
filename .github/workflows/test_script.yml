@@ -1,0 +1,56 @@
+# Try the script step on any moment ever queued (also one already made), without voice, render or upload.
+# The footage of a made moment is gone from the queue, so it is restored from the clips repo's git history.
+# Prints only the written text - no video or frames are kept (this repo is PUBLIC).
+name: Test the script step
+
+on:
+  workflow_dispatch:
+    inputs:
+      item:
+        description: "Moment folder name, e.g. 20261205_222158_8R3GfsneXKg"
+        required: true
+      runs:
+        description: "How many times to write it (the writer is random - see the spread)"
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install --quiet pillow
+      - uses: actions/checkout@v4
+        with:
+          repository: sunnyzgohar/kakarotz-clips
+          ssh-key: ${{ secrets.CLIPS_DEPLOY_KEY }}
+          path: clips
+          fetch-depth: 0
+      - name: Restore the moment (from history if it was already made)
+        env:
+          ITEM: ${{ inputs.item }}
+        run: |
+          case "$ITEM" in *[!A-Za-z0-9_-]*|"") echo "bad item name"; exit 1;; esac
+          mkdir -p work
+          cd clips
+          rev=$(git log --format=%H -n 1 -- "queue/$ITEM/moment.mp4")
+          [ -n "$rev" ] || { echo "no such moment in the clips history"; exit 1; }
+          if [ -f "queue/$ITEM/moment.mp4" ]; then src=HEAD; else src="$rev^"; fi
+          git show "$src:queue/$ITEM/moment.mp4" > ../work/moment.mp4
+          git show "$src:queue/$ITEM/source.json" > ../work/source.json
+          python -c "import json; s=json.load(open('../work/source.json', encoding='utf-8')); print('moment:', s['title'], '| peaks', s.get('peaks'))"
+      - name: Write the script (several times)
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          for i in $(seq 1 "${RUNS:-3}"); do echo "===== run $i"; python -u scripts/script.py || true; done

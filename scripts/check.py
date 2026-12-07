@@ -42,8 +42,9 @@ def main():
     lines = script.get("lines", [])
     if len(lines) < 3:
         problems.append(f"only {len(lines)} voice lines")
-    if "changed_by_factcheck" not in script:
-        problems.append("the fact-check pass did not run")
+    if "problems" not in script:
+        problems.append("the script checks (names, picture) did not run")
+    problems += [f"script: {p}" for p in script.get("problems", [])]
     if any(re.search(r"\[[a-z-]+\]", ln.get("caption", "")) for ln in lines):
         problems.append("a sound tag leaked into the captions")
     ok = not problems
