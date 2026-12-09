@@ -2,7 +2,8 @@
 
 Owner's direction (2026-12-07, after deleting a Short whose commentary did not match the picture): no commentary on
 every scene, just a few words or reactions. So:
-  HOOK      3-6 words, built on the EVENT in the official upload title (Toei's title is the one reliable fact)
+  HOOK      3-6 words, a take that stays true whatever part of the clip is shown - never a claimed action, because
+            the cut ~24 s are often NOT the event in the upload title (tested 2026-12-07 on "Beerus Hits Bulma")
   REACTIONS 1-3 words on each action peak, pure exclamation - no names, no description, so they cannot be wrong
   QUESTION  one either/or question for the comments
 Guards (the old LLM fact-check pass was removed: it ADDED a wrong character, Belmod, to a Beerus/Bulma clip):
@@ -197,13 +198,18 @@ PROMPT = """You write the few spoken words for a YouTube Short on KAKAROTZ, a Dr
 the star: about {length:.0f} seconds of the official clip plays with its own sound, and the owner's voice only cuts in
 for a handful of words, like a fan reacting next to you. Never narrate or describe what is on screen.
 
-OFFICIAL UPLOAD TITLE (the one reliable fact - what happens): {title}
+OFFICIAL UPLOAD TITLE (tells you who and which story - but the seconds shown are only PART of that clip, so the
+event in the title may not be on screen): {title}
 ROUGH LOOK AT THE FRAMES (may be wrong about who is who - never trust it for names): {seen}
 NAMES YOU MAY USE (no other Dragon Ball name at all): {names}
 
+IMPORTANT: never claim a specific action happens in these seconds ("Beerus slaps Bulma", "Goku blasts him", "she
+transforms"). The viewer sees the clip; a claimed action that is not on screen looks fake.
+
 Write exactly {n_lines} spoken lines:
-1. HOOK (first seconds): 3 to 6 words, a bold take on the EVENT in the upload title, said like a fan.
-   Energy examples: "Beerus really slapped Bulma?!" / "Pan is NOT holding back." Only use names from the list.
+1. HOOK (first seconds): 3 to 6 words, a bold take that stays true whatever part of the clip is shown - about a
+   character's nature, the stakes or the mood. Energy examples: "You do NOT make Beerus angry." / "A god's temper
+   is no joke." / "Pan is way tougher than she looks." Only use names from the list.
 {middle}{last}. QUESTION (last seconds): 6 to 12 words, ONE either/or question for the comments, only listed names.
 
 Rules:
@@ -215,8 +221,9 @@ Rules:
 - Spoken English with contractions. No hashtags, emojis or stage directions.
 - Each line gets ONE mood: {moods}. HOOK: intense, suspense, excited or curious. REACTIONS: excited or intense
   (sad only if it is a loss). QUESTION: curious.
-- Also write: a YouTube title under 60 characters naming the event or a "vs" from the upload title (no lies, only
-  listed names), and 2-4 words of big text that sits above the clip (a punchy label, not a sentence).
+- Also write: a YouTube title under 60 characters with listed names and a take or the story, but no claimed action
+  (good: "Beerus Is Not Someone You Anger" / "Piccolo vs Pan: Training Day"; bad: "Beerus Slaps Bulma"), and 2-4
+  words of big text that sits above the clip (a punchy label, not a sentence, no claimed action).
 
 Reply with JSON only:
 {{"title": "...", "screen_text": "...", "lines": [{{"mood": "...", "text": "..."}}]}}"""
