@@ -10,6 +10,11 @@ the work folder (downloaded clip, cut moment, frames) are deleted at the end - a
 
     python local/fetch_moment.py            # queue one moment
     python local/fetch_moment.py --count 3  # queue several (e.g. before a few days away)
+    python local/fetch_moment.py --rank-queue  # score what is already queued against today's demand (no changes)
+
+Owner's standing rule (2026-12-10): research demand FIRST. Every batch starts with scripts/demand.py (what viewers
+watch and search for now, saved as demand.json in the clips repo, refreshed when older than DEMAND_MAX_AGE_H), and
+find.py only picks clips that match it. If the research cannot run, nothing is cut.
 
 Needs: python, yt-dlp, ffmpeg and node on PATH.
 """
@@ -27,6 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 REPO = "https://github.com/sunnyzgohar/kakarotz-clips"
+DEMAND_MAX_AGE_H = 20
 
 
 def sh(cmd, cwd=None):
@@ -54,12 +60,56 @@ def wipe(path):
         shutil.rmtree(path, onexc=unlock) if sys.version_info >= (3, 12) else shutil.rmtree(path, onerror=unlock)
 
 
+def demand_map(clips):
+    """Today's demand map (clips/demand.json); rebuilt when missing or stale. None = research failed."""
+    path = clips / "demand.json"
+    if path.exists():
+        age_h = (time.time() - json.loads(path.read_text(encoding="utf-8")).get("made", 0)) / 3600
+        if age_h < DEMAND_MAX_AGE_H:
+            print(f"demand map is {age_h:.0f} h old - reusing it", flush=True)
+            return path
+    if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "demand.py"), str(path)]).returncode:
+        return None
+    subprocess.run(["git", "add", "demand.json"], cwd=clips, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "Demand research: what viewers watch and search for now"], cwd=clips)
+    return path
+
+
+def rank_queue(clips, demand_path, save=False):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from demand import score_title
+    from find import KIND_FACTOR, MIN_DEMAND
+    demand = json.loads(demand_path.read_text(encoding="utf-8"))
+    rows = []
+    for item in sorted((clips / "queue").glob("*/source.json")):
+        src = json.loads(item.read_text(encoding="utf-8"))
+        score, hits, searched = score_title(src["title"], demand)
+        if save:                                    # the GitHub job only takes moments with demand >= MIN_DEMAND
+            src["demand"] = round(score * KIND_FACTOR.get(src.get("kind"), 0.6), 3)
+            src["demand_topics"], src["searched"] = hits, searched
+            item.write_text(json.dumps(src, ensure_ascii=False, indent=1), encoding="utf-8")
+        rows.append((round(score * KIND_FACTOR.get(src.get("kind"), 0.6), 2), item.parent.name, src["title"], hits))
+    rows.sort(key=lambda r: -r[0])
+    for score, name, title, hits in rows:
+        print(f"{'KEEP' if score >= MIN_DEMAND else 'LOW '} {score:5.2f}  {name}  {title[:60]}  <- "
+              f"{', '.join(hits[:3]) or 'nothing people want now'}", flush=True)
+    low = sum(1 for r in rows if r[0] < MIN_DEMAND)
+    print(f"{len(rows)} queued: {len(rows) - low} match demand, {low} do not"
+          + (" - scores saved; low ones stay queued but are never made" if save else " (nothing was changed)"), flush=True)
+    if save:
+        subprocess.run(["git", "add", "-A", "queue", "demand.json"], cwd=clips, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "Score the queue against today's demand"], cwd=clips)
+        push(clips)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=1)
     ap.add_argument("--top-up", type=int, default=0,
                     help="instead of --count: queue only as many as needed to have this many waiting")
     ap.add_argument("--unuse", nargs="*", default=[], help="video ids to take back out of used.json first")
+    ap.add_argument("--rank-queue", action="store_true", help="only score the queued moments against demand")
+    ap.add_argument("--save", action="store_true", help="with --rank-queue: write the scores into the queue and push")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="kakarotz_queue_"))
     clips = tmp / "clips"
@@ -68,10 +118,18 @@ def main():
         sh(["git", "config", "user.name", "Sunny Gohar"], cwd=clips)
         sh(["git", "config", "user.email", "sunnyzgohar@users.noreply.github.com"], cwd=clips)
         used_path = clips / "used.json"
+        demand_path = demand_map(clips)
+        if demand_path is None:
+            print("demand research failed (offline?) - nothing is cut without it; run again later", flush=True)
+            return
+        if a.rank_queue:
+            rank_queue(clips, demand_path, a.save)
+            return
         waiting = len([d for d in (clips / "queue").glob("*") if d.is_dir()]) if (clips / "queue").exists() else 0
         count = max(0, a.top_up - waiting) if a.top_up else a.count
         print(f"{waiting} moment(s) waiting in the queue; queueing {count} more", flush=True)
         if count == 0:
+            push(clips)                                 # still save today's demand map
             return
         made, failed = 0, 0
         if a.unuse and used_path.exists():           # give clips burned by a dropped connection another chance
@@ -80,13 +138,14 @@ def main():
             if subprocess.run(["git", "commit", "-q", "-am", f"Re-allow {', '.join(a.unuse)}"], cwd=clips).returncode == 0:
                 print(f"re-allowed {a.unuse}", flush=True)
         for _ in range(count):
-            # find.py: exit 1 = every official clip used (library done); exit 2 = PC offline (stop, try later)
-            rc = subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path)]).returncode
+            # find.py: exit 1 = no unused clip that viewers want; exit 2 = PC offline (stop, try later)
+            rc = subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "find.py"), str(used_path),
+                                 str(demand_path)]).returncode
             if rc == 2:
                 print("the PC is offline and stayed offline - stopping; run again later", flush=True)
                 break
             if rc:
-                print("no unused official clip left - library complete", flush=True)
+                print("no unused official clip left that viewers want right now - stopping", flush=True)
                 break
             src = json.loads((WORK / "source.json").read_text(encoding="utf-8"))
             if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "cut.py")]).returncode:
@@ -107,7 +166,7 @@ def main():
             used = json.loads(used_path.read_text(encoding="utf-8")) if used_path.exists() else []
             used.append(src["id"])
             used_path.write_text(json.dumps(used, indent=1), encoding="utf-8")
-            sh(["git", "add", "-A", "queue", "used.json"], cwd=clips)
+            sh(["git", "add", "-A", "queue", "used.json", "demand.json"], cwd=clips)
             sh(["git", "commit", "-q", "-m", f"Queue moment: {src['title'][:60]}"], cwd=clips)
             made += 1
             print(f"queued {item.name}: {src['title']} ({made} so far)", flush=True)

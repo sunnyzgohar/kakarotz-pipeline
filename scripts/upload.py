@@ -26,6 +26,20 @@ HIGGS = ("Built with Higgs Materials licensed from Boson AI USA, Inc., Copyright
          "Inc., All Rights Reserved.")
 
 
+def tags_for(src):
+    """What people actually type (demand.py's searched phrases for this clip) first, then the channel basics.
+    YouTube caps all tags together at 500 characters."""
+    names = [t[2:] for t in src.get("demand_topics", []) if t.startswith("n:")]
+    tags, total = [], 0
+    for t in dict.fromkeys([*src.get("searched", []), *names, "Dragon Ball", "Dragon Ball Super", "anime",
+                            "shorts", "Kakarotz"]):
+        if total + len(t) + 3 > 480:
+            break
+        tags.append(t)
+        total += len(t) + 3
+    return tags
+
+
 def publish_time(slot, delay_hours, jitter_min=35):
     """2 Shorts a day (owner's choice): each scheduled run aims at its own daily slot (e.g. "14:00" UTC), shifted by
     up to +-35 min so posting times vary naturally. If the run started late (GitHub delays scheduled runs), publish
@@ -67,7 +81,9 @@ def main():
         src["url"],
         "Commentary by Kakarotz. The narration is an AI clone of my own voice.",
         "",
-        "#DragonBall #DragonBallSuper #Goku #anime #shorts",
+        " ".join(dict.fromkeys(["#DragonBall"] + [f"#{t[2:].replace(' ', '').replace('-', '').replace('.', '')}"
+                                                   for t in src.get("demand_topics", []) if t.startswith("n:")][:3]
+                               + ["#anime", "#shorts"])),
         "",
         "Voice: " + HIGGS,
     ])
@@ -86,7 +102,7 @@ def main():
     body = {
         "snippet": {"title": title, "description": desc, "categoryId": "1", "defaultLanguage": "en",
                     "defaultAudioLanguage": "en",
-                    "tags": ["Dragon Ball", "Dragon Ball Super", "Goku", "anime", "shorts", "Kakarotz"]},
+                    "tags": tags_for(src)},
         "status": status,
     }
     media = MediaFileUpload(str(WORK / "short.mp4"), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)

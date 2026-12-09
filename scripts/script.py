@@ -28,6 +28,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from names import JP_NAMES, names_in
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 API = "https://api.groq.com/openai/v1"
@@ -99,38 +101,12 @@ ARCS = [
       "Supreme Kai": "small, lilac skin, white mohawk"}),
 ]
 
-# Every Dragon Ball name the writer might drop. A name in the script must be one the title or the arc allows.
-# Case-sensitive on purpose ("Pan", "Cell" as names); "Hit" is left out - too common as a plain word.
-DB_NAMES = ["Goku", "Vegeta", "Gohan", "Goten", "Trunks", "Piccolo", "Krillin", "Bulma", "Chi-Chi", "Videl", "Pan",
-            "Bra", "Yamcha", "Tien", "Chiaotzu", "Master Roshi", "Roshi", "Android 17", "Android 18", "Android 16",
-            "Frieza", "Cooler", "Cell", "Cell Max", "Buu", "Majin Buu", "Kid Buu", "Babidi", "Dabura", "Raditz",
-            "Nappa", "Bardock", "Broly", "Paragus", "Cheelai", "Beerus", "Whis", "Champa", "Vados", "Zeno", "Jiren",
-            "Toppo", "Belmod", "Dyspo", "Kefla", "Caulifla", "Kale", "Cabba", "Zamasu", "Goku Black", "Hearts",
-            "Moro", "Granolah", "Gas", "Gamma", "Gamma 1", "Gamma 2", "Magenta", "Hedo", "Gogeta", "Vegito",
-            "Gotenks", "Shenron", "King Kai", "Supreme Kai", "Mr. Satan", "Hercule", "Uub", "Omega Shenron",
-            "Baby", "Janemba", "Hirudegarn", "Glorio", "Gomah", "Masked Majin", "Yamcha", "Launch", "Oolong"]
-JP_NAMES = {"悟空": "Goku", "ベジータ": "Vegeta", "悟飯": "Gohan", "ピッコロ": "Piccolo", "ビルス": "Beerus",
-            "ウイス": "Whis", "ブルマ": "Bulma", "フリーザ": "Frieza", "ブロリー": "Broly", "ジレン": "Jiren",
-            "トランクス": "Trunks", "悟天": "Goten", "クリリン": "Krillin", "セル": "Cell", "ブウ": "Buu",
-            "ザマス": "Zamasu", "ゴクウブラック": "Goku Black", "パン": "Pan", "ゴマー": "Gomah"}
-
-
 def arc_for(title):
     t = title.lower()
     for name, keys, cast in ARCS:
         if any(k in t for k in keys):
             return name, cast
     return None, {}
-
-
-def names_in(text):
-    """Dragon Ball names in a piece of text (longest first, so 'Goku Black' is not also counted as 'Goku')."""
-    found, rest = set(), text
-    for n in sorted(DB_NAMES, key=len, reverse=True):
-        if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", rest):
-            found.add(n)
-            rest = re.sub(rf"(?<![\w-]){re.escape(n)}(?![\w-])", " ", rest)
-    return found
 
 
 def allowed_names(title):
@@ -224,6 +200,9 @@ Rules:
 - Also write: a YouTube title under 60 characters with listed names and a take or the story, but no claimed action
   (good: "Beerus Is Not Someone You Anger" / "Piccolo vs Pan: Training Day"; bad: "Beerus Slaps Bulma"), and 2-4
   words of big text that sits above the clip (a punchy label, not a sentence, no claimed action).
+- WHAT PEOPLE SEARCH FOR about this clip right now: {searched}. If one fits, build the title around its words (a
+  match-up like "Goku vs Beerus", a form, a name) so the Short shows up for that search - but still no claimed action
+  and only listed names.
 
 Reply with JSON only:
 {{"title": "...", "screen_text": "...", "lines": [{{"mood": "...", "text": "..."}}]}}"""
@@ -328,7 +307,8 @@ def main():
                                        "messages": [{"role": "user", "content": PROMPT.format(
                                            title=src["title"], seen=seen, names=", ".join(sorted(allowed)) or
                                            "(none - name nobody)", moods=", ".join(MOODS), length=length,
-                                           n_lines=n_lines, middle=middle, last=n_lines)}]})
+                                           n_lines=n_lines, middle=middle, last=n_lines,
+                                           searched="; ".join(src.get("searched", [])) or "(no data - skip)")}]})
         try:
             cand = json.loads(r["choices"][0]["message"]["content"])
             cand["lines"] = [ln for ln in cand["lines"] if ln.get("text", "").strip()]

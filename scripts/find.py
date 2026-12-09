@@ -3,8 +3,10 @@
 Rule (agreed with the channel owner): footage comes only from the rights holders' own channels below, never from
 other fans' uploads - a fan creator can file a manual takedown, which is a channel strike, not just a claim.
 
-Pick = most-viewed official clip not used before (views are the audience's own vote on which moments matter).
-Writes work/source.json. State of used clips lives in state/used.json (committed by the workflow).
+Pick (owner's standing rule 2026-12-10: research demand first, never make what people don't watch): with a demand map
+from demand.py, every clip is scored by what viewers watch and search for NOW; clips that match nothing in demand are
+never picked, even if that ends the batch. Without a map (old behaviour): most-viewed official clip not used before.
+Writes work/source.json (with "demand", "demand_topics" and "searched" - phrases people type that fit the clip). State of used clips lives in state/used.json (committed by the workflow).
 """
 import json
 import subprocess
@@ -12,6 +14,7 @@ import sys
 from pathlib import Path
 
 from net import network_error, online, wait_for_internet
+from demand import score_title
 
 ROOT = Path(__file__).resolve().parent.parent
 OFFICIAL = {
@@ -31,6 +34,8 @@ TRAILER = ("trailer", "teaser", "pv", "予告", "トレーラー", "ティザー
 SCENE = ("clip", " vs ", " vs.", "fight", "fights", "transform", "battle", "hits", "kamehameha", "本編", "名場面",
          "バトル", "対決", "変身")
 KIND_RANK = {"scene": 0, "trailer": 1, "song": 2}        # fight scenes first: the moment IS the content
+KIND_FACTOR = {"scene": 1.0, "trailer": 0.6, "song": 0.3}  # with a demand map: real scenes beat promo footage
+MIN_DEMAND = 0.15        # below this a clip matches nothing people really want right now - not cut
 
 
 def kind_of(title):
@@ -65,6 +70,7 @@ def main():
     # the list of already-used clips lives with the queue (private clips repo) when the PC fetcher passes it in
     used_path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "state" / "used.json"
     used = set(json.loads(used_path.read_text(encoding="utf-8"))) if used_path.exists() else set()
+    demand = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")) if len(sys.argv) > 2 else None
     found = {}
     for name, cid in OFFICIAL.items():
         for q in QUERIES:
@@ -80,14 +86,27 @@ def main():
                                   "channel": name, "kind": kind,
                                   "audio": "original" if kind == "scene" else "ours",
                                   "url": f"https://www.youtube.com/watch?v={e['id']}"}
-    fresh = sorted((v for k, v in found.items() if k not in used), key=lambda v: (KIND_RANK[v["kind"]], -v["views"]))
+    fresh = [v for k, v in found.items() if k not in used]
     kinds = {k: sum(1 for v in found.values() if v["kind"] == k) for k in KIND_RANK}
     print(f"official Dragon Ball clips: {len(found)} {kinds}, not used yet: {len(fresh)}", flush=True)
-    for v in fresh[:10]:
-        print(f"  [{v['kind']:7s}] {v['views']:>11,}  {v['duration']:>4}s  {v['channel']:20s} {v['title'][:55]}",
-              flush=True)
+    if demand:
+        for v in fresh:
+            score, hits, searched = score_title(v["title"], demand)
+            v["demand"], v["demand_topics"], v["searched"] = round(score * KIND_FACTOR[v["kind"]], 3), hits, searched
+        wanted = sorted((v for v in fresh if v["demand"] >= MIN_DEMAND), key=lambda v: (-v["demand"], -v["views"]))
+        print(f"wanted by viewers right now: {len(wanted)} of {len(fresh)}", flush=True)
+        for v in wanted[:10]:
+            print(f"  {v['demand']:5.2f} [{v['kind']:7s}] {v['views']:>11,}  {v['title'][:50]}  <- "
+                  f"{', '.join(v['demand_topics'][:3])}", flush=True)
+        fresh = wanted
+    else:
+        fresh.sort(key=lambda v: (KIND_RANK[v["kind"]], -v["views"]))
+        for v in fresh[:10]:
+            print(f"  [{v['kind']:7s}] {v['views']:>11,}  {v['duration']:>4}s  {v['channel']:20s} {v['title'][:55]}",
+                  flush=True)
     if not fresh:
-        raise SystemExit("no unused official clip left - widen QUERIES or allow re-use of the best clips")
+        raise SystemExit("no unused official clip left that viewers want right now - stop; research again later"
+                         if demand else "no unused official clip left - widen QUERIES or allow re-use of the best clips")
     pick = fresh[0]
     (ROOT / "work").mkdir(exist_ok=True)
     (ROOT / "work" / "source.json").write_text(json.dumps(pick, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -43,11 +43,23 @@ jobs:
           repository: sunnyzgohar/kakarotz-clips
           ssh-key: ${{ secrets.CLIPS_DEPLOY_KEY }}
           path: clips
-      - name: 1-2. Take the oldest queued moment
+      # Owner's standing rule (2026-12-10): only make what viewers want. The PC scores each moment against demand
+      # research (source.json "demand"); the job takes the most-wanted one and never one without a score.
+      - name: 1-2. Take the most-wanted queued moment
         id: pick
         run: |
-          item=$(ls -d clips/queue/*/ 2>/dev/null | sort | head -1)
-          if [ -z "$item" ]; then echo "The queue is empty - run local/fetch_moment.py on the PC first."; exit 1; fi
+          item=$(python - <<'EOF'
+          import json, pathlib
+          MIN = 0.15
+          rows = []
+          for p in sorted(pathlib.Path("clips/queue").glob("*/source.json")):
+              d = json.loads(p.read_text(encoding="utf-8")).get("demand")
+              if d is not None and d >= MIN:
+                  rows.append((-d, p.parent.name))
+          print(f"clips/queue/{min(rows)[1]}/" if rows else "")
+          EOF
+          )
+          if [ -z "$item" ]; then echo "No queued moment that viewers want (none has a demand score >= 0.15) - run local/fetch_moment.py on the PC."; exit 1; fi
           mkdir -p work/frames
           cp "$item/moment.mp4" "$item/source.json" work/
           cp "$item"/frames/*.jpg work/frames/
