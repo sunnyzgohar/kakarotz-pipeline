@@ -8,8 +8,8 @@
   |  captions        |  only while the owner speaks
   |    KAKAROTZ      |
   +==================+  progress bar
-Voice: hook at the start, a short reaction on each action peak, the comment question over the last seconds (the
-last frame holds if the question runs past the clip). Scene sound ("original" clips) plays at full level and dips
+Owner's format (2026-12-12): no narration, no spoken question. The hook is on-screen TEXT for the first seconds; the
+owner's voice only makes 2-3 reactions (sounds, at most 2 words) just before the big hits. Scene sound ("original" clips) plays at full level and dips
 under each voice line; promo clips ("ours") get a quiet CC0 music bed instead - never a song's own audio.
 Loudness -14 LUFS (measured, then corrected).
 """
@@ -70,17 +70,11 @@ def chunks(text, max_words=4, max_chars=22):
     return out
 
 
-def schedule(lines, length, peaks):
-    """Start time of each voice line: hook at 0.4 s, reactions on the peaks, question over the last seconds."""
+def schedule(lines, planned):
+    """Start time of each reaction: the time script.py planned (just before a big hit), never overlapping."""
     times, t_free = [], 0.0
-    for i, ln in enumerate(lines):
-        if i == 0:
-            t = 0.4
-        elif i == len(lines) - 1:
-            t = max(length - ln["dur"] - 0.3, t_free + 0.5)
-        else:
-            want = peaks[i - 1] - 0.25 if i - 1 < len(peaks) else t_free + 2.0
-            t = max(want, t_free + 0.6)
+    for ln, want in zip(lines, planned):
+        t = max(want, t_free + 0.3)
         times.append(round(t, 2))
         t_free = t + ln["dur"]
     return times, t_free
@@ -94,9 +88,9 @@ def main():
     script = json.loads((WORK / "script.json").read_text(encoding="utf-8"))
     lines = json.loads((WORK / "voice.json").read_text(encoding="utf-8"))["lines"]
     length = float(src["moment_len"])
-    starts, voice_end = schedule(lines, length, src.get("peaks", []))
-    total = round(max(length, voice_end + 0.7), 2)
-    hold = max(0.0, total - length)              # freeze the last frame while the question finishes
+    starts, voice_end = schedule(lines, [ln["at"] for ln in script["lines"]])
+    total = round(max(length, voice_end + 0.5), 2)
+    hold = max(0.0, total - length)              # freeze the last frame if a reaction runs past the clip
     clip_h = int(round(1080 * 9 / 16))           # moment.mp4 is 1080 wide; letterbox slot is 16:9
 
     # static layout layer: background, big label above the clip, channel tag
@@ -122,6 +116,14 @@ def main():
     last, n = "v0", 2
     cap_top = CLIP_Y + clip_h + 70
     k = 0
+    # the hook is TEXT only (owner, 2026-12-12): shown under the clip from the start until just before the first
+    # reaction (at most 3 s), in chunks big enough to read
+    hook_end = min(3.2, (starts[0] - 0.15) if starts else 3.2)
+    if script.get("hook_text") and hook_end > 0.8:
+        p, _ = text_png(script["hook_text"].upper(), 92, (255, 255, 255), 8, "hook", accent=accent, max_w=980)
+        inputs += ["-i", str(p)]
+        fc.append(f"[{last}][{n}:v]overlay=0:{cap_top}:enable='between(t,0.2,{hook_end:.3f})'[o{n}]")
+        last, n = f"o{n}", n + 1
     for ln, st in zip(lines, starts):
         parts = chunks(re.sub(r"\[[a-z-]+\]\s*", "", ln["text"]))   # sound tags are spoken, never shown
         weights = [len(c) + 2 for c in parts]

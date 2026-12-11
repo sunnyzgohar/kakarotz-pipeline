@@ -40,8 +40,10 @@ def main():
         elif max(luma) - min(luma) < 1.0:
             problems.append("the clip area looks frozen")
     lines = script.get("lines", [])
-    if len(lines) < 3:
-        problems.append(f"only {len(lines)} voice lines")
+    if not 2 <= len(lines) <= 3:                 # owner's format: 2-3 reactions, nothing else spoken
+        problems.append(f"{len(lines)} voice reactions (want 2-3)")
+    if not script.get("hook_text") or not script.get("comment"):
+        problems.append("hook text or description comment missing")
     if "problems" not in script:
         problems.append("the script checks (names, picture) did not run")
     problems += [f"script: {p}" for p in script.get("problems", [])]

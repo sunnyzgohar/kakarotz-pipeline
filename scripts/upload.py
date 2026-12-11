@@ -70,12 +70,10 @@ def main():
     script = json.loads((WORK / "script.json").read_text(encoding="utf-8"))
     src = json.loads((WORK / "source.json").read_text(encoding="utf-8"))
     title = re.sub(r"\s+", " ", script["title"]).strip()[:90] + " #shorts"
-    hook = re.sub(r"\[[a-z-]+\]\s*", "", script["lines"][0]["text"])
-    question = re.sub(r"\[[a-z-]+\]\s*", "", script["lines"][-1]["text"])
     desc = "\n".join([
-        hook,
+        script["hook_text"],
         "",
-        question + " Tell me in the comments!",
+        script["comment"],                       # opinion/memory prompt - never "who wins" (fans saw the fight)
         "",
         f"Official clip: {src['title']} - {src['channel']}",
         src["url"],

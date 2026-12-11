@@ -1,14 +1,15 @@
-"""Step 3 - script: a few words of the owner's voice over the moment - a short hook, 1-3 word reactions, a question.
+"""Step 3 - script: on-screen hook text, 2-3 voice reactions on the big hits, a comment line for the description.
 
-Owner's direction (2026-12-07, after deleting a Short whose commentary did not match the picture): no commentary on
-every scene, just a few words or reactions. So:
-  HOOK      3-6 words, a take that stays true whatever part of the clip is shown - never a claimed action, because
-            the cut ~24 s are often NOT the event in the upload title (tested 2026-12-07 on "Beerus Hits Bulma")
-  REACTIONS 1-3 words on each action peak, pure exclamation - no names, no description, so they cannot be wrong
-  QUESTION  one either/or question for the comments
+Owner's direction (2026-12-07 and 2026-12-12, after deleting Shorts where the voice felt "funny and irrelevant"):
+no narration and no spoken question - just expression sounds. So:
+  HOOK TEXT  3-6 words ON SCREEN only (never spoken), a take that stays true whatever part of the clip is shown -
+             never a claimed action, because the cut ~24 s are often NOT the event in the upload title
+  REACTIONS  2-3 spoken, just before the big hits: mostly sounds (Ohh!, Whoa!, Wow!), some 1-2 word gut reactions
+             (No way!, Brutal!) - no names, no description, never repeated
+  COMMENT    one opinion/memory line for the DESCRIPTION - never "who wins": fans already watched these fights
 Guards (the old LLM fact-check pass was removed: it ADDED a wrong character, Belmod, to a Beerus/Bulma clip):
-  - names check, in code: any Dragon Ball name in the hook, question, title or label must be in the upload title or
-    the arc's cast list
+  - names check, in code: any Dragon Ball name in the hook, comment, title or label must be in the upload title or
+    the arc's cast list; a "who wins" comment is rejected
   - picture check: a vision model sees 6 frames taken from the moment itself and flags any claim they contradict
 A script that still fails after 3 attempts is written with "problems", and check.py holds the Short private.
 
@@ -170,9 +171,10 @@ def describe(model, url, title, n):
     return f"(Arc: {arc}) {text}" if arc else text
 
 
-PROMPT = """You write the few spoken words for a YouTube Short on KAKAROTZ, a Dragon Ball fan channel. The SCENE is
-the star: about {length:.0f} seconds of the official clip plays with its own sound, and the owner's voice only cuts in
-for a handful of words, like a fan reacting next to you. Never narrate or describe what is on screen.
+PROMPT = """You write the text for a YouTube Short on KAKAROTZ, a Dragon Ball fan channel. The SCENE is the star:
+about {length:.0f} seconds of the official clip plays with its own sound. The owner's voice makes ONLY {n_react} tiny
+gut reactions on the big hits, like a fan gasping next to you - no narration, no sentences, no questions spoken.
+These are famous moments fans have already watched, so never ask who wins or who would win.
 
 OFFICIAL UPLOAD TITLE (tells you who and which story - but the seconds shown are only PART of that clip, so the
 event in the title may not be on screen): {title}
@@ -182,30 +184,32 @@ NAMES YOU MAY USE (no other Dragon Ball name at all): {names}
 IMPORTANT: never claim a specific action happens in these seconds ("Beerus slaps Bulma", "Goku blasts him", "she
 transforms"). The viewer sees the clip; a claimed action that is not on screen looks fake.
 
-Write exactly {n_lines} spoken lines:
-1. HOOK (first seconds): 3 to 6 words, a bold take that stays true whatever part of the clip is shown - about a
-   character's nature, the stakes or the mood. Energy examples: "You do NOT make Beerus angry." / "A god's temper
-   is no joke." / "Pan is way tougher than she looks." Only use names from the list.
-{middle}{last}. QUESTION (last seconds): 6 to 12 words, ONE either/or question for the comments, only listed names.
+Write:
+- "hook_text": ON-SCREEN text for the first seconds (never spoken), 3 to 6 words, a bold take that stays true whatever
+  part of the clip is shown - a character's nature, the stakes or the mood. Examples: "You do NOT make Beerus angry"
+  / "A god's temper is no joke" / "Pan is tougher than she looks". Only listed names.
+- "reactions": exactly {n_react} spoken reactions, one per big hit, in order. Each is a sound with at most 2 words:
+  mostly pure sounds ("Ohh!", "Whoa!", "Wow!", "Ha!") and now and then a 1-2 word gut reaction ("No way!",
+  "Brutal!", "Oh come on!"). No names, no description. ONE sound tag at the very start: [surprise-oh]
+  [surprise-wa] [surprise-ah] (shock or awe), [laughter] (cocky or funny), [sigh] (sad). Mood: excited or intense
+  (sad only for a loss). Vary them - never the same reaction twice.
+- "comment": one line for the video DESCRIPTION inviting comments: an opinion or a memory, 6 to 14 words, only listed
+  names. Good: "Was this the hardest-hitting moment of the whole arc?" / "Where were you when you first saw this?" /
+  "Is this Beerus at his scariest?" NEVER who wins, who would win or who is stronger.
+- "title": a YouTube title under 60 characters with listed names and a take or the story, but no claimed action
+  (good: "Beerus Is Not Someone You Anger" / "Piccolo vs Pan: Training Day"; bad: "Beerus Slaps Bulma").
+- "screen_text": 2-4 words of big text that sits above the clip the whole time (a punchy label, no claimed action).
 
 Rules:
-- Reactions are pure exclamations: no names, no description, nothing a viewer could check against the picture.
 - Never invent technique names, numbers, forms, episode facts or "hidden details".
-- Never mention music, songs, trailers, subtitles or the upload.
-- SOUND TAGS make it human. At most ONE per line, at the very start: [surprise-oh] [surprise-wa] [surprise-ah]
-  (shock or awe), [laughter] (cocky or funny), [sigh] (sad), [question-en] (only on the final question).
-- Spoken English with contractions. No hashtags, emojis or stage directions.
-- Each line gets ONE mood: {moods}. HOOK: intense, suspense, excited or curious. REACTIONS: excited or intense
-  (sad only if it is a loss). QUESTION: curious.
-- Also write: a YouTube title under 60 characters with listed names and a take or the story, but no claimed action
-  (good: "Beerus Is Not Someone You Anger" / "Piccolo vs Pan: Training Day"; bad: "Beerus Slaps Bulma"), and 2-4
-  words of big text that sits above the clip (a punchy label, not a sentence, no claimed action).
+- Never mention music, songs, trailers, subtitles or the upload. No hashtags or emojis.
 - WHAT PEOPLE SEARCH FOR about this clip right now: {searched}. If one fits, build the title around its words (a
   match-up like "Goku vs Beerus", a form, a name) so the Short shows up for that search - but still no claimed action
   and only listed names.
 
 Reply with JSON only:
-{{"title": "...", "screen_text": "...", "lines": [{{"mood": "...", "text": "..."}}]}}"""
+{{"title": "...", "screen_text": "...", "hook_text": "...", "comment": "...",
+  "reactions": [{{"mood": "...", "text": "..."}}]}}"""
 
 PICTURE = """These {n} frames (time order, left to right, top row first) are the whole moment a YouTube Short shows.
 Its text is below. Flag a piece ONLY if the frames clearly CONTRADICT it - e.g. it names someone who is plainly not
@@ -216,9 +220,22 @@ TITLE: {title}
 LABEL: {screen_text}
 HOOK: {hook}"""
 
-REACTION_FALLBACK = {"excited": ["[surprise-wa] Whoa!", "[surprise-oh] No way!", "[surprise-ah] Oh!"],
-                     "intense": ["[surprise-oh] Oh no!", "[surprise-wa] Brutal!", "[surprise-ah] Ouch!"],
-                     "sad": ["[sigh] Oh no..."]}
+REACTION_FALLBACK = {"excited": ["[surprise-wa] Whoa!", "[surprise-oh] Ohh!", "[surprise-ah] Wow!", "[surprise-oh] No way!"],
+                     "intense": ["[surprise-oh] Ohh!", "[surprise-wa] Brutal!", "[surprise-ah] Ouch!", "[surprise-wa] Whoa!"],
+                     "sad": ["[sigh] Oh no...", "[sigh] Ohh..."]}
+WHO_WINS = re.compile(r"\b(who|which)\b.{0,30}\b(wins?|won|winning|would win|stronger|strongest|beats?|survive)\b",
+                      re.I)
+
+
+def react_times(length, peaks, n):
+    """When each reaction is spoken: just before each big hit; fill evenly if the cut found fewer hits than n."""
+    at = sorted(p - 0.25 for p in peaks if 1.0 < p < length - 1.0)[:n]
+    while len(at) < n:                           # widest gap gets the next one
+        pts = [0.8, *at, length - 1.2]
+        gaps = [(pts[i + 1] - pts[i], i) for i in range(len(pts) - 1)]
+        g, i = max(gaps)
+        at = sorted(at + [round(pts[i] + g / 2, 2)])
+    return [round(t, 2) for t in at]
 
 
 def plain(text):
@@ -238,48 +255,42 @@ def words(text):
 
 
 def shape(lines):
-    """Make delivery follow the scene, whatever the model returned: reactions are excited/intense, at most 3 words,
-    nameless, and open with a surprise sound; the question is curious; unknown tags dropped, one tag per line."""
-    last = len(lines) - 1
+    """Owner's format (2026-12-12): every spoken line is a reaction - a sound with at most 2 words, nameless,
+    excited/intense/sad, one known sound tag at the start, never the same twice. Anything else is swapped for a
+    safe sound from the fallback pool."""
+    used = set()
     for i, ln in enumerate(lines):
-        text = plain(ln["text"])
-        tags = [t.strip() for t in TAG.findall(text) if t.strip() in ALLOWED_TAGS]
+        text = plain(ln.get("text", ""))
+        tags = [t.strip() for t in TAG.findall(text) if t.strip() in ALLOWED_TAGS and t.strip() != "[question-en]"]
         body = TAG.sub("", text).strip()
-        mood = ln.get("mood", "calm")
-        if 0 < i < last:                         # reaction on an action peak
-            if mood not in ("excited", "intense", "sad"):
-                mood = "excited"
-            if len(body.split()) > 3 or names_in(body):
-                pool = REACTION_FALLBACK[mood]   # too wordy or names someone: swap for a safe exclamation
-                fb = pool[i % len(pool)]
-                tags, body = [TAG.findall(fb)[0].strip()], TAG.sub("", fb).strip()
-            if not tags:
-                tags = ["[surprise-oh]"] if mood != "sad" else ["[sigh]"]
-            if not body.endswith(("!", "?", ".")):
-                body += "!"
-        elif i == last:
-            mood = "curious"
-            tags = [t for t in tags if t == "[question-en]"]
-        elif mood in ("calm", "sad"):
-            mood = "intense"
-        ln["mood"] = mood
-        ln["text"] = (tags[0] + " " + body) if tags else body
-        ln["caption"] = body                     # what is shown on screen: no tags
+        mood = ln.get("mood", "excited")
+        if mood not in ("excited", "intense", "sad"):
+            mood = "excited"
+        if not body or len(body.split()) > 2 or names_in(body) or "?" in body or body.lower() in used:
+            pool = [fb for fb in REACTION_FALLBACK[mood] if TAG.sub("", fb).strip().lower() not in used]
+            fb = (pool or REACTION_FALLBACK[mood])[i % len(pool or REACTION_FALLBACK[mood])]
+            tags, body = [TAG.findall(fb)[0].strip()], TAG.sub("", fb).strip()
+        if not tags:
+            tags = ["[surprise-oh]"] if mood != "sad" else ["[sigh]"]
+        if not body.endswith(("!", ".")):
+            body += "!"
+        used.add(body.lower())
+        ln["mood"], ln["text"], ln["caption"] = mood, tags[0] + " " + body, body   # caption: no tags
 
 
-def problems_with(s, allowed, n_lines):
-    """Everything that would make this script wrong on screen. Empty list = usable."""
+def problems_with(s, allowed, n_react):
+    """Everything that would make this script wrong on screen or in the description. Empty list = usable."""
     out = []
-    lines = s["lines"]
-    if len(lines) != n_lines:
-        out.append(f"{len(lines)} lines instead of {n_lines}")
-        return out
-    if not 2 <= words(lines[0]["text"]) <= 8:
-        out.append(f"hook is {words(lines[0]['text'])} words")
-    if not 4 <= words(lines[-1]["text"]) <= 16:
-        out.append(f"question is {words(lines[-1]['text'])} words")
-    for label, text in [("title", s["title"]), ("label", s["screen_text"]), ("hook", lines[0]["text"]),
-                        ("question", lines[-1]["text"])]:
+    if len(s["lines"]) != n_react:
+        out.append(f"{len(s['lines'])} reactions instead of {n_react}")
+    if not 2 <= len(s["hook_text"].split()) <= 7:
+        out.append(f"hook text is {len(s['hook_text'].split())} words")
+    if not 4 <= len(s["comment"].split()) <= 18:
+        out.append(f"comment line is {len(s['comment'].split())} words")
+    if WHO_WINS.search(s["comment"]) or WHO_WINS.search(s["hook_text"]):
+        out.append("asks who wins - fans already watched this fight")
+    for label, text in [("title", s["title"]), ("label", s["screen_text"]), ("hook", s["hook_text"]),
+                        ("comment", s["comment"])]:
         # also read it in Title Case: a label is often ALL CAPS ("BELMOD ATTACKS"), which a case-sensitive match misses
         bad = names_in(text.title() if text.isupper() else text) - allowed
         if bad:
@@ -297,9 +308,8 @@ def main():
     seen = describe(vmodel, url, src["title"], len(times))
     allowed = allowed_names(src["title"])
     print(f"frames at {times}\n[{vmodel}] sees: {seen}\nnames allowed: {sorted(allowed) or 'none'}", flush=True)
-    middle = "".join(f"{i + 2}. REACTION on a peak of the action: 1 to 3 words, a gut exclamation "
-                     "(e.g. \"No way!\", \"Oh, come on!\", \"Brutal!\").\n" for i in range(len(peaks)))
-    n_lines = len(peaks) + 2
+    n_react = 3 if len(peaks) >= 3 else 2        # owner: 2-3 reactions, on the big hits only
+    at = react_times(length, peaks, n_react)
     s, problems = None, ["no script written"]
     for attempt in range(3):
         r = call("/chat/completions", {"model": tmodel, "temperature": 0.8, "max_tokens": 1200,
@@ -307,21 +317,24 @@ def main():
                                        "messages": [{"role": "user", "content": PROMPT.format(
                                            title=src["title"], seen=seen, names=", ".join(sorted(allowed)) or
                                            "(none - name nobody)", moods=", ".join(MOODS), length=length,
-                                           n_lines=n_lines, middle=middle, last=n_lines,
+                                           n_react=n_react,
                                            searched="; ".join(src.get("searched", [])) or "(no data - skip)")}]})
         try:
             cand = json.loads(r["choices"][0]["message"]["content"])
-            cand["lines"] = [ln for ln in cand["lines"] if ln.get("text", "").strip()]
-            for ln in cand["lines"]:
-                ln["mood"] = ln.get("mood", "calm").lower() if ln.get("mood", "").lower() in MOODS else "calm"
-            cand["title"], cand["screen_text"] = plain(TAG.sub("", cand["title"])), plain(TAG.sub("", cand["screen_text"]))
-            if len(cand["lines"]) == n_lines:
-                shape(cand["lines"])
-            problems = problems_with(cand, allowed, n_lines)
+            cand["lines"] = [{"mood": str(ln.get("mood", "excited")).lower(), "text": str(ln.get("text", ""))}
+                             for ln in cand.pop("reactions", []) if isinstance(ln, dict)][:n_react]
+            while len(cand["lines"]) < n_react:  # too few: the pool fills in (shape swaps the empty text)
+                cand["lines"].append({"mood": "excited", "text": ""})
+            shape(cand["lines"])
+            for ln, t in zip(cand["lines"], at):
+                ln["at"] = t                     # render speaks each reaction here
+            for k in ("title", "screen_text", "hook_text", "comment"):
+                cand[k] = plain(TAG.sub("", str(cand.get(k, ""))))
+            problems = problems_with(cand, allowed, n_react)
             if not problems:
                 verdict = vision(vmodel, url, PICTURE.format(n=len(times), title=cand["title"],
                                                              screen_text=cand["screen_text"],
-                                                             hook=TAG.sub("", cand["lines"][0]["text"])), 800)
+                                                             hook=cand["hook_text"]), 800)
                 v = json.loads(re.search(r"\{.*\}", verdict, re.S).group(0))
                 if not v.get("ok", False):
                     problems = ["picture check: " + "; ".join(v.get("wrong", ["frames contradict the text"]))]
@@ -336,9 +349,10 @@ def main():
     s["problems"], s["seen"], s["allowed_names"], s["frame_times"] = problems, seen, sorted(allowed), times
     s["words"] = sum(words(ln["text"]) for ln in s["lines"])
     (WORK / "script.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"TITLE: {s['title']}\nSCREEN: {s['screen_text']}  ({s['words']} words)", flush=True)
+    print(f"TITLE: {s['title']}\nLABEL: {s['screen_text']}\nHOOK TEXT (on screen): {s['hook_text']}\n"
+          f"DESCRIPTION LINE: {s['comment']}", flush=True)
     for ln in s["lines"]:
-        print(f"  [{ln['mood']:8s}] {ln['text']}", flush=True)
+        print(f"  voice at {ln['at']:5.1f}s [{ln['mood']:8s}] {ln['text']}", flush=True)
     print("script checks: PASS" if not problems else "script checks: FAILED - " + "; ".join(problems), flush=True)
 
 
