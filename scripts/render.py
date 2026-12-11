@@ -80,6 +80,27 @@ def schedule(lines, planned):
     return times, t_free
 
 
+def cold_open_start(video, peaks, length, lead=0.6):
+    """Where the Short starts: just before the BIGGEST hit. cut.py keeps its two peaks in time order, so measure
+    which one has more motion (mean frame difference over 1 s) in the moment itself. 0 = no rotation."""
+    peaks = [p for p in peaks if lead + 0.5 < p < length - 2.0]
+    if not peaks:
+        return 0.0
+    err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
+                          "fps=10,scale=160:-2,format=gray,tblend=all_mode=difference,signalstats,"
+                          "metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+    motion = [float(x) for x in re.findall(r"YAVG=([\d.]+)", err)]
+
+    def strength(p):
+        w = motion[max(0, int((p - 0.5) * 10)):int((p + 0.5) * 10)]
+        return sum(w) / len(w) if w else 0.0
+    big = max(peaks, key=strength)
+    print(f"cold open: biggest hit at {big:.1f}s (motion {', '.join(f'{p:.1f}s={strength(p):.1f}' for p in peaks)})",
+          flush=True)
+    return round(big - lead, 2)
+
+
 def main():
     CAPS.mkdir(parents=True, exist_ok=True)
     for f in CAPS.glob("*.png"):
@@ -88,9 +109,17 @@ def main():
     script = json.loads((WORK / "script.json").read_text(encoding="utf-8"))
     lines = json.loads((WORK / "voice.json").read_text(encoding="utf-8"))["lines"]
     length = float(src["moment_len"])
-    starts, voice_end = schedule(lines, [ln["at"] for ln in script["lines"]])
-    total = round(max(length, voice_end + 0.5), 2)
-    hold = max(0.0, total - length)              # freeze the last frame if a reaction runs past the clip
+    # COLD OPEN + SEAMLESS LOOP (owner, 2026-12-12): the Short starts just before the biggest hit, plays to the end
+    # of the moment, cuts to its start (the build-up) and stops exactly where it began - so YouTube's replay runs
+    # straight on with no visible seam. Reaction times rotate with the picture.
+    rot = cold_open_start(WORK / "moment.mp4", src.get("peaks", []), length)
+    pairs = sorted(zip(lines, [(ln["at"] - rot) % length for ln in script["lines"]]), key=lambda p: p[1])
+    lines = [p[0] for p in pairs]
+    starts, voice_end = schedule(lines, [p[1] for p in pairs])
+    if voice_end > length - 0.2:                 # a reaction must finish before the loop point: pull it earlier
+        shift = voice_end - (length - 0.2)
+        starts = [round(max(0.2, s - shift), 2) for s in starts]
+    total = round(length, 2)
     clip_h = int(round(1080 * 9 / 16))           # moment.mp4 is 1080 wide; letterbox slot is 16:9
 
     # static layout layer: background, big label above the clip, channel tag
@@ -100,30 +129,41 @@ def main():
     d.rectangle([0, CLIP_Y - 8, W, CLIP_Y - 2], fill=accent)
     d.rectangle([0, CLIP_Y + clip_h + 2, W, CLIP_Y + clip_h + 8], fill=accent)
     lab, lab_h = text_png(script["screen_text"].upper(), 132, (255, 225, 40), 10, "label", max_w=980)
-    lab_img = Image.open(lab)
-    base.paste(lab_img, (0, max(140, (CLIP_Y - lab_h) // 2 + 20)), lab_img)
+    lab_y = max(140, (CLIP_Y - lab_h) // 2 + 20)     # label is overlaid later: the hook text takes its place first
     tag, _ = text_png("KAKAROTZ", 44, (200, 200, 210), 3, "tag")
     tag_img = Image.open(tag)
     base.paste(tag_img, (0, H - 150), tag_img)
     base.save(WORK / "base.png")
 
     inputs = ["-loop", "1", "-t", f"{total:.2f}", "-i", str(WORK / "base.png"), "-i", str(WORK / "moment.mp4")]
-    fc = ["[0:v]fps=30,format=yuv420p,setsar=1[bg]",
-          f"[1:v]tpad=stop_mode=clone:stop_duration={hold + 0.2:.2f},trim=0:{total:.2f},setpts=PTS-STARTPTS,"
-          f"scale=1080:{clip_h}:force_original_aspect_ratio=decrease,pad=1080:{clip_h}:(ow-iw)/2:(oh-ih)/2:black,"
-          "fps=30,format=yuv420p,setsar=1[clip]",
-          f"[bg][clip]overlay=0:{CLIP_Y}[v0]"]
+    fit = (f"scale=1080:{clip_h}:force_original_aspect_ratio=decrease,pad=1080:{clip_h}:(ow-iw)/2:(oh-ih)/2:black,"
+           "fps=30,format=yuv420p,setsar=1")
+    if rot > 0:                                  # [big hit .. end] then [start .. big hit]
+        fc = ["[0:v]fps=30,format=yuv420p,setsar=1[bg]",
+              f"[1:v]split[va][vb]",
+              f"[va]trim=start={rot:.3f}:end={length:.3f},setpts=PTS-STARTPTS,{fit}[ca]",
+              f"[vb]trim=start=0:end={rot:.3f},setpts=PTS-STARTPTS,{fit}[cb]",
+              "[ca][cb]concat=n=2:v=1:a=0[clip]"]
+    else:
+        fc = ["[0:v]fps=30,format=yuv420p,setsar=1[bg]",
+              f"[1:v]trim=0:{total:.2f},setpts=PTS-STARTPTS,{fit}[clip]"]
+    fc.append(f"[bg][clip]overlay=0:{CLIP_Y}:shortest=1[v0]")
     last, n = "v0", 2
     cap_top = CLIP_Y + clip_h + 70
     k = 0
-    # the hook is TEXT only (owner, 2026-12-12): shown under the clip from the start until just before the first
-    # reaction (at most 3 s), in chunks big enough to read
-    hook_end = min(3.2, (starts[0] - 0.15) if starts else 3.2)
-    if script.get("hook_text") and hook_end > 0.8:
-        p, _ = text_png(script["hook_text"].upper(), 92, (255, 255, 255), 8, "hook", accent=accent, max_w=980)
+    # the hook is TEXT only (owner, 2026-12-12): big, in the label's place over the cold open (about 2.8 s), then
+    # the label takes over for the rest of the Short
+    hook_end = 2.8 if script.get("hook_text") else 0.0
+    if hook_end:
+        p, hook_h = text_png(script["hook_text"].upper(), 112, (255, 255, 255), 10, "hook", accent=accent,
+                             max_w=1000)
         inputs += ["-i", str(p)]
-        fc.append(f"[{last}][{n}:v]overlay=0:{cap_top}:enable='between(t,0.2,{hook_end:.3f})'[o{n}]")
+        fc.append(f"[{last}][{n}:v]overlay=0:{max(110, (CLIP_Y - hook_h) // 2 + 20)}:"
+                  f"enable='lt(t,{hook_end:.3f})'[o{n}]")
         last, n = f"o{n}", n + 1
+    inputs += ["-i", str(lab)]
+    fc.append(f"[{last}][{n}:v]overlay=0:{lab_y}:enable='gte(t,{hook_end:.3f})'[o{n}]")
+    last, n = f"o{n}", n + 1
     for ln, st in zip(lines, starts):
         parts = chunks(re.sub(r"\[[a-z-]+\]\s*", "", ln["text"]))   # sound tags are spoken, never shown
         weights = [len(c) + 2 for c in parts]
@@ -150,11 +190,17 @@ def main():
         # scene sound at full level, dipping to 30% under each voice line (plus a little margin either side)
         dips = ",".join(f"volume=0.3:enable='between(t,{st - 0.15:.2f},{st + ln['dur'] + 0.2:.2f})'"
                         for ln, st in zip(lines, starts))
-        fc.append(f"[1:a]aresample=48000,apad,atrim=0:{total:.2f},{dips}[bed]")
+        if rot > 0:                              # scene sound rotates with the picture, so the loop is seamless too
+            fc.append("[1:a]aresample=48000,asplit[aa][ab]")
+            fc.append(f"[aa]atrim=start={rot:.3f}:end={length:.3f},asetpts=PTS-STARTPTS[a1]")
+            fc.append(f"[ab]atrim=start=0:end={rot:.3f},asetpts=PTS-STARTPTS[a2]")
+            fc.append(f"[a1][a2]concat=n=2:v=0:a=1,apad,atrim=0:{total:.2f},{dips}[bed]")
+        else:
+            fc.append(f"[1:a]aresample=48000,apad,atrim=0:{total:.2f},{dips}[bed]")
     else:
+        # no fade-out: the Short loops, so the music runs to the last frame
         inputs += ["-stream_loop", "-1", "-i", str(ASSETS / "music" / "music-tension-22s.mp3")]
-        fc.append(f"[{n}:a]aresample=48000,volume=0.16,atrim=0:{total:.2f},"
-                  f"afade=t=out:st={total - 1.5:.2f}:d=1.5[bed]")
+        fc.append(f"[{n}:a]aresample=48000,volume=0.16,atrim=0:{total:.2f}[bed]")
         n += 1
     fc.append(f"[bed]{''.join(voice_in)}amix=inputs={len(voice_in) + 1}:duration=first:normalize=0,"
               f"atrim=0:{total:.2f}[amix]")
@@ -178,7 +224,8 @@ def main():
                         "-movflags", "+faststart", str(fixed)], check=True)
         fixed.replace(out)
         print(f"loudness {float(m[-1]):.1f} -> corrected by {gain:+.1f} dB", flush=True)
-    print(f"wrote work/short.mp4 ({total:.1f}s: clip {length:.1f}s + hold {hold:.1f}s, voice at {starts})", flush=True)
+    print(f"wrote work/short.mp4 ({total:.1f}s, starts {rot:.1f}s into the moment, loops seamlessly; "
+          f"voice at {starts})", flush=True)
 
 
 if __name__ == "__main__":
