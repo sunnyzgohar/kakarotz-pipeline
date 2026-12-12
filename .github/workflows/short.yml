@@ -45,10 +45,14 @@ jobs:
           path: clips
       # Owner's standing rule (2026-12-10): only make what viewers want. The PC scores each moment against demand
       # research (source.json "demand"); the job takes the most-wanted one and never one without a score.
-      - name: 1-2. Take the most-wanted queued moment
+      # Owner, 2026-12-12: the viewer check (script.py) skips a moment that is not worth watching (credits, title
+      # cards, logos, blank screens): exit 3. Then the next most-wanted moment is tried in the same run (max 4).
+      - name: 1-3. Take the most-wanted moment worth watching and write its script
         id: pick
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: |
-          item=$(python - <<'EOF'
+          python - <<'EOF' | tr -d '\r' > ranked.txt
           import json, pathlib
           MIN = 0.15
           rows = []
@@ -56,20 +60,39 @@ jobs:
               d = json.loads(p.read_text(encoding="utf-8")).get("demand")
               if d is not None and d >= MIN:
                   rows.append((-d, p.parent.name))
-          print(f"clips/queue/{min(rows)[1]}/" if rows else "")
+          print("\n".join(name for _, name in sorted(rows)))
           EOF
-          )
-          if [ -z "$item" ]; then echo "No queued moment that viewers want (none has a demand score >= 0.15) - run local/fetch_moment.py on the PC."; exit 1; fi
-          mkdir -p work/frames
-          cp "$item/moment.mp4" "$item/source.json" work/
-          cp "$item"/frames/*.jpg work/frames/
-          echo "item=$(basename "$item")" >> "$GITHUB_OUTPUT"
-          python -c "import json; s=json.load(open('work/source.json', encoding='utf-8')); print('moment:', s['title'], '|', s['kind'], '| audio', s['audio'])"
-      - name: 3. Write the script
-        env:
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: python -u scripts/script.py
+          if [ ! -s ranked.txt ]; then echo "No queued moment that viewers want (none has a demand score >= 0.15) - run local/fetch_moment.py on the PC."; exit 1; fi
+          skipped=""
+          made=""
+          tries=0
+          while read -r name; do
+            [ "$tries" -ge 4 ] && break
+            tries=$((tries + 1))
+            item="clips/queue/$name"
+            rm -rf work && mkdir -p work/frames
+            cp "$item/moment.mp4" "$item/source.json" work/
+            cp "$item"/frames/*.jpg work/frames/ 2>/dev/null || true
+            python -c "import json; s=json.load(open('work/source.json', encoding='utf-8')); print('moment:', s['title'], '|', s['kind'], '| audio', s['audio'])"
+            set +e
+            python -u scripts/script.py
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then made="$name"; break; fi
+            if [ "$rc" -eq 3 ]; then
+              mkdir -p "skipped_reasons"
+              cp work/skip.json "skipped_reasons/$name.json"
+              skipped="$skipped $name"
+              echo "skipped $name - trying the next most-wanted moment"
+              continue
+            fi
+            echo "script step failed (exit $rc)"; exit "$rc"
+          done < ranked.txt
+          echo "skipped=$skipped" >> "$GITHUB_OUTPUT"
+          if [ -z "$made" ]; then echo "No moment worth watching among the top $tries - nothing made this run."; echo "item=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "item=$made" >> "$GITHUB_OUTPUT"
       - name: Decode the owner's mood references (secrets, temp folder only)
+        if: steps.pick.outputs.item != ''
         env:
           CALM: ${{ secrets.VOICE_REF_B64 }}
           EXCITED: ${{ secrets.VOICE_EXCITED_B64 }}
@@ -88,15 +111,19 @@ jobs:
             echo "mood $m: ready"
           done
       - name: 4. Voice (owner's cloned voice, one mood per line)
+        if: steps.pick.outputs.item != ''
         run: python -u scripts/voice.py --engine omnivoice --refs "$RUNNER_TEMP/refs"
       - name: Remove the voice references
         if: always()
         run: rm -rf "$RUNNER_TEMP/refs"
       - name: 5. Render the vertical Short
+        if: steps.pick.outputs.item != ''
         run: python -u scripts/render.py
       - name: Quality check (decides publish vs hold)
+        if: steps.pick.outputs.item != ''
         run: python -u scripts/check.py
       - name: 6. Upload to Kakarotz (scheduled public if the check passed, else held private)
+        if: steps.pick.outputs.item != ''
         id: upload
         env:
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
@@ -116,14 +143,28 @@ jobs:
             work/script.json
             work/source.json
           retention-days: 1
-      - name: Mark the moment as made (moves it out of the queue)
+      - name: Mark the made moment (done/) and the skipped ones (skipped/, with the reason)
+        if: steps.pick.outcome == 'success'
+        env:
+          ITEM: ${{ steps.pick.outputs.item }}
+          SKIPPED: ${{ steps.pick.outputs.skipped }}
         run: |
           cd clips
           git config user.name "kakarotz-bot"
           git config user.email "kakarotz-bot@users.noreply.github.com"
-          item="${{ steps.pick.outputs.item }}"
-          mkdir -p "done/$item"
-          git mv "queue/$item/source.json" "done/$item/source.json"   # keep the record, drop the footage
-          git rm -r -q -f "queue/$item"
-          git commit -q -m "Made a Short from $item"
+          for s in $SKIPPED; do                      # keep the record and the reason, drop the footage
+            mkdir -p "skipped/$s"
+            git mv "queue/$s/source.json" "skipped/$s/source.json"
+            cp "../skipped_reasons/$s.json" "skipped/$s/reason.json"
+            git add "skipped/$s/reason.json"
+            git rm -r -q -f "queue/$s"
+            echo "skipped $s: $(python -c "import json,sys; print(json.load(open(sys.argv[1], encoding='utf-8'))['reason'])" "skipped/$s/reason.json")"
+          done
+          if [ -n "$ITEM" ]; then
+            mkdir -p "done/$ITEM"
+            git mv "queue/$ITEM/source.json" "done/$ITEM/source.json"   # keep the record, drop the footage
+            git rm -r -q -f "queue/$ITEM"
+          fi
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "Made ${ITEM:-nothing}; skipped:${SKIPPED:- none}"
           git pull -q --rebase && git push -q

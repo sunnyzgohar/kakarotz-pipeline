@@ -185,7 +185,11 @@ Possible characters and how they look (from the story arc - many of them will NO
 Reply JSON only:
 {{"seen": "2-3 plain sentences: what a viewer actually sees happen, frame by frame where it matters",
   "opening": "one sentence: what is on screen in frames 1-3",
-  "characters": [{{"name": "<one of the names above>", "frames": [<frame numbers>]}}]}}
+  "characters": [{{"name": "<one of the names above>", "frames": [<frame numbers>]}}],
+  "not_scene_frames": [<frame numbers that are mostly text, credits, logos, title cards, or a blank/white/black screen>],
+  "worth_watching": <1-10: would a Dragon Ball fan scrolling Shorts stop and enjoy this as a scene? 1 = credits/logos/
+                     slideshow of stills, 10 = gripping action or emotion>,
+  "why": "one short reason for that score"}}
 List a character ONLY if they are clearly visible and clearly match the description in at least one frame. A small
 figure, a silhouette, someone you are not sure about, or a name that is only in the title: leave them out. Ignore
 on-screen text and logos. Smoke or dust is not an energy blast; coloured clothing is not an aura."""
@@ -201,7 +205,26 @@ def view_like_a_viewer(model, url, title, candidates, n):
     claimed = {c.get("name", ""): c.get("frames") for c in v.get("characters", [])
                if isinstance(c, dict) and c.get("frames") and c.get("name") in candidates}
     confirmed = verify_names(model, url, {c: d for c, d in (ln[2:].split(": ", 1) for ln in lines)}, claimed)
-    return v.get("seen", ""), v.get("opening", ""), confirmed
+    quality = {"not_scene_frames": [f for f in v.get("not_scene_frames", []) if isinstance(f, int)],
+               "worth_watching": v.get("worth_watching"), "why": v.get("why", "")}
+    return v.get("seen", ""), v.get("opening", ""), confirmed, quality
+
+
+SKIP_EXIT = 3        # short.yml: drop this moment (skipped/), take the next most-wanted one in the same run
+
+
+def not_worth_it(q, n):
+    """Owner, 2026-12-12: a moment that is mostly credits, title cards, logos or blank screens is skipped, not made.
+    Also a weak opening: frames 1-3 are what decides whether people scroll on."""
+    bad = set(q["not_scene_frames"])
+    score = q["worth_watching"] if isinstance(q["worth_watching"], (int, float)) else 5
+    if len(bad) >= n // 3:
+        return f"{len(bad)} of {n} frames are text/credits/logos/blank ({q['why']})"
+    if bad >= {1, 2} or {1, 2, 3} & bad == {1, 2, 3}:
+        return f"the opening frames are not a scene ({q['why']})"
+    if score <= 4:
+        return f"worth-watching score {score}/10 ({q['why']})"
+    return ""
 
 
 VERIFY = """Look closely at the numbered frames. For each check below, look ONLY at the frames given, describe in a few
@@ -379,7 +402,15 @@ def main():
     times = [m for _, m in order]
     url = frame_sheet(times)
     candidates = candidate_names(src["title"])
-    seen, opening, confirmed = view_like_a_viewer(vmodel, url, src["title"], candidates, len(times))
+    seen, opening, confirmed, quality = view_like_a_viewer(vmodel, url, src["title"], candidates, len(times))
+    print(f"worth watching: {quality['worth_watching']}/10 - {quality['why']}; "
+          f"not-a-scene frames: {quality['not_scene_frames'] or 'none'}", flush=True)
+    reason = not_worth_it(quality, len(times))
+    if reason:
+        (WORK / "skip.json").write_text(json.dumps({"reason": reason, "seen": seen}, ensure_ascii=False, indent=1),
+                                        encoding="utf-8")
+        print(f"SKIP this moment: {reason}", flush=True)
+        raise SystemExit(SKIP_EXIT)
     allowed = with_base_names(confirmed)
     seen = f"{seen} Under the opening text: {opening}"
     print(f"viewer frames (short s -> moment s): {order}\n[{vmodel}] viewer sees: {seen}\n"

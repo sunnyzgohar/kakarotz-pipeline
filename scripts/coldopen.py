@@ -12,18 +12,27 @@ def cold_open_start(video, peaks, length, lead=0.6):
     peaks = [p for p in peaks if lead + 0.5 < p < length - 2.0]
     if not peaks:
         return 0.0
-    err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
-                          "fps=10,scale=160:-2,format=gray,tblend=all_mode=difference,signalstats,"
-                          "metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
-    motion = [float(x) for x in re.findall(r"YAVG=([\d.]+)", err)]
+    def probe(vf):
+        err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
+                              f"fps=10,scale=160:-2,format=gray,{vf}signalstats,"
+                              "metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+        return [float(x) for x in re.findall(r"YAVG=([\d.]+)", err)]
+    motion, luma = probe("tblend=all_mode=difference,"), probe("")
 
     def strength(p):
-        w = motion[max(0, int((p - 0.5) * 10)):int((p + 0.5) * 10)]
-        return sum(w) / len(w) if w else 0.0
+        """Mean motion over 1 s, counting only frames with real picture: a flash to white or black (a scene
+        transition, a credit card on white) is huge 'motion' but nothing to open on (2026-12-12: a Short opened
+        on the Akira Toriyama credit card)."""
+        idx = range(max(0, int((p - 0.5) * 10)), min(len(motion), int((p + 0.5) * 10)))
+        good = [motion[i] for i in idx if i < len(luma) and 30 <= luma[i] <= 215]
+        return sum(good) / len(idx) if idx and len(good) >= len(idx) * 0.7 else 0.0
     big = max(peaks, key=strength)
     print(f"cold open: biggest hit at {big:.1f}s (motion {', '.join(f'{p:.1f}s={strength(p):.1f}' for p in peaks)})",
           flush=True)
+    if strength(big) == 0.0:                     # every peak is a flash/blank: no cold open, play from the start
+        print("cold open: no peak shows real picture - playing from the start", flush=True)
+        return 0.0
     return round(big - lead, 2)
 
 
