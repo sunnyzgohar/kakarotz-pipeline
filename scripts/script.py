@@ -48,8 +48,9 @@ def key():
     return k
 
 
-def call(path, body=None, tries=4):
-    """Groq call with retries: 429 = rate limit (wait), 400 json_validate_failed = model broke JSON mode (retry)."""
+def call(path, body=None, tries=6):
+    """Groq call with retries: 429 = rate limit (wait as long as Groq says), 400 json_validate_failed = model broke
+    JSON mode (retry). The viewer check makes ~3 image calls; the free tier allows ~7000 input tokens a minute."""
     for attempt in range(tries):
         req = urllib.request.Request(API + path, data=json.dumps(body).encode() if body else None,
                                      headers={"Authorization": "Bearer " + key(), "Content-Type": "application/json",
@@ -62,7 +63,8 @@ def call(path, body=None, tries=4):
             print(f"  groq HTTP {e.code} (try {attempt + 1}/{tries}): {detail}", flush=True)
             if e.code not in (400, 429, 500, 502, 503) or attempt == tries - 1:
                 raise
-            time.sleep(20 if e.code == 429 else 3)
+            wait = re.search(r"try again in ([\d.]+)s", detail)
+            time.sleep((float(wait.group(1)) + 3 if wait else 30) if e.code == 429 else 3)
 
 
 def pick(models, prefs):
@@ -180,9 +182,33 @@ def view_like_a_viewer(model, url, title, candidates, n):
              for c in sorted(candidates)]
     reply = vision(model, url, VIEWER.format(n=n, title=title, cast="\n".join(lines) or "- (none known)"), 700)
     v = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
-    seen = [c.get("name", "") for c in v.get("characters", []) if isinstance(c, dict) and c.get("frames")]
-    confirmed = {c for c in candidates if c in seen}
+    claimed = {c.get("name", ""): c.get("frames") for c in v.get("characters", [])
+               if isinstance(c, dict) and c.get("frames") and c.get("name") in candidates}
+    confirmed = verify_names(model, url, {c: d for c, d in (ln[2:].split(": ", 1) for ln in lines)}, claimed)
     return v.get("seen", ""), v.get("opening", ""), confirmed
+
+
+VERIFY = """Look closely at the numbered frames. For each check below, look ONLY at the frames given, describe in a few
+plain words the person actually there, then say whether that person matches the description. If no such person is
+there, or you are not sure, match is false.
+{checks}
+Reply JSON only: {{"checks": [{{"name": "...", "frame": <n>, "person_there": "...", "match": true|false}}]}}"""
+
+
+def verify_names(model, url, looks, claimed):
+    """Second, independent look at each claimed character (2026-12-12: the first pass 'confirmed' Bulma in a clip
+    whose own description never mentioned her). Only names that pass both looks may be used."""
+    if not claimed:
+        return set()
+    checks = "\n".join(f"- {c}: frames {fr} - is there {looks.get(c, 'this character')}?" for c, fr in claimed.items())
+    reply = vision(model, url, VERIFY.format(checks=checks), 600)
+    v = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
+    ok = {c.get("name") for c in v.get("checks", []) if isinstance(c, dict) and c.get("match") is True}
+    for c in v.get("checks", []):
+        if isinstance(c, dict):
+            print(f"  verify {c.get('name')}: frame {c.get('frame')} shows {c.get('person_there')!r} -> "
+                  f"{'yes' if c.get('match') is True else 'NO'}", flush=True)
+    return {c for c in claimed if c in ok}
 
 
 PROMPT = """You write the text for a YouTube Short on KAKAROTZ, a Dragon Ball fan channel. The SCENE is the star:
