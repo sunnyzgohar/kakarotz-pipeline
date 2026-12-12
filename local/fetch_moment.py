@@ -11,6 +11,7 @@ the work folder (downloaded clip, cut moment, frames) are deleted at the end - a
     python local/fetch_moment.py            # queue one moment
     python local/fetch_moment.py --count 3  # queue several (e.g. before a few days away)
     python local/fetch_moment.py --rank-queue  # score what is already queued against today's demand (no changes)
+    python local/fetch_moment.py --recut-queue # re-cut queued moments with the current cutter (90 s, clean cuts)
 
 Owner's standing rule (2026-12-10): research demand FIRST. Every batch starts with scripts/demand.py (what viewers
 watch and search for now, saved as demand.json in the clips repo, refreshed when older than DEMAND_MAX_AGE_H), and
@@ -102,6 +103,45 @@ def rank_queue(clips, demand_path, save=False):
         push(clips)
 
 
+def recut_queue(clips, demand_path):
+    """Owner, 2026-12-12: moments were capped at 24 s and could start/end on title cards. Re-cut every queued moment
+    that wants it (demand >= MIN_DEMAND) and was cut by the old rules, with the new cutter (up to 90 s, clean shot
+    changes, cards trimmed). Saves every 5; a failed download leaves the old moment as it was."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from find import MIN_DEMAND
+    todo = []
+    for p in sorted((clips / "queue").glob("*/source.json")):
+        s = json.loads(p.read_text(encoding="utf-8"))
+        if s.get("cut_version", 1) < 2 and (s.get("demand") or 0) >= MIN_DEMAND:
+            todo.append(p.parent)
+    print(f"{len(todo)} queued moment(s) to re-cut with the new rules", flush=True)
+    done = 0
+    for item in todo:
+        src = json.loads((item / "source.json").read_text(encoding="utf-8"))
+        for k in ("moment_start", "moment_len", "peaks", "motion_score", "shots"):
+            src.pop(k, None)
+        wipe(WORK)
+        WORK.mkdir(parents=True)
+        (WORK / "source.json").write_text(json.dumps(src, ensure_ascii=False, indent=1), encoding="utf-8")
+        if subprocess.run([sys.executable, "-u", str(ROOT / "scripts" / "cut.py")]).returncode:
+            print(f"re-cut failed for {item.name} - keeping the old moment", flush=True)
+            continue
+        shutil.rmtree(item / "frames", ignore_errors=True)
+        (item / "frames").mkdir()
+        shutil.copy2(WORK / "moment.mp4", item / "moment.mp4")
+        shutil.copy2(WORK / "source.json", item / "source.json")
+        for f in (WORK / "frames").glob("*.jpg"):
+            shutil.copy2(f, item / "frames" / f.name)
+        sh(["git", "add", "-A", str(item.relative_to(clips))], cwd=clips)
+        sh(["git", "commit", "-q", "-m", f"Re-cut {item.name}: up to 90 s, clean shot changes, cards trimmed"],
+           cwd=clips)
+        done += 1
+        if done % 5 == 0:
+            push(clips)
+    push(clips)
+    print(f"re-cut {done} of {len(todo)}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--count", type=int, default=1)
@@ -110,6 +150,7 @@ def main():
     ap.add_argument("--unuse", nargs="*", default=[], help="video ids to take back out of used.json first")
     ap.add_argument("--rank-queue", action="store_true", help="only score the queued moments against demand")
     ap.add_argument("--save", action="store_true", help="with --rank-queue: write the scores into the queue and push")
+    ap.add_argument("--recut-queue", action="store_true", help="re-cut queued moments with the current cutter rules")
     a = ap.parse_args()
     tmp = Path(tempfile.mkdtemp(prefix="kakarotz_queue_"))
     clips = tmp / "clips"
@@ -124,6 +165,9 @@ def main():
             return
         if a.rank_queue:
             rank_queue(clips, demand_path, a.save)
+            return
+        if a.recut_queue:
+            recut_queue(clips, demand_path)
             return
         waiting = len([d for d in (clips / "queue").glob("*") if d.is_dir()]) if (clips / "queue").exists() else 0
         count = max(0, a.top_up - waiting) if a.top_up else a.count

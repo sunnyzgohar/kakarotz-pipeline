@@ -1,4 +1,6 @@
-"""Step 2 - cut: download the picked official clip and cut its strongest continuous MOMENT (18-24 s).
+"""Step 2 - cut: download the picked official clip and cut its strongest MOMENT (12-90 s, owner 2026-12-12).
+
+The moment starts and ends exactly on shot changes and never includes leading/trailing title, credit or end cards.
 
 Owner's direction (2026-12-05): the moment is the star, not the voice-over. So the Short is mostly real footage,
 shown whole (letterboxed 16:9, never cropped to a tall slice, never stretched - downloaded at up to 1080p and only
@@ -25,7 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 EDGE_S = 2.5                 # skip studio logos / end cards
 FPS = 10
-MIN_LEN, MAX_LEN = 12.0, 24.0
+MIN_LEN, MAX_LEN = 12.0, 90.0   # owner 2026-12-12: "too short" - Shorts may run up to 90 s
+SNAP_S = 5.0                    # start/end move up to this far to land exactly on a shot change
 
 
 def run(cmd):
@@ -79,6 +82,45 @@ def motion_curve(video):
     return vals
 
 
+def luma_curve(video):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
+                        f"fps={FPS},scale=160:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-f", "null",
+                        "-"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return [float(m) for m in re.findall(r"lavfi\.signalstats\.YAVG=([\d.]+)", r.stderr)]
+
+
+def shot_changes(video):
+    """Seconds where the picture cuts to a new shot (ffmpeg scene score)."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
+                        "scale=320:-2,select='gt(scene,0.32)',showinfo", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return [round(float(t), 2) for t in re.findall(r"pts_time:([\d.]+)", r.stderr)]
+
+
+def picture_range(curve, luma):
+    """First and last second with real picture: leading/trailing title cards, credit cards, logos on white or black
+    and frozen text (no motion) are cut off - owner, 2026-12-12: 'irrelevant start and end of video'."""
+    good = [i < len(luma) and 30 <= luma[i] <= 215 and curve[i] > 0.6 for i in range(len(curve))]
+
+    def first_run(seq):                          # first index that starts >= 1 s of good frames
+        for i in range(len(seq) - FPS):
+            if all(seq[i:i + FPS]):
+                return i
+        return 0
+    a = first_run(good)
+    b = len(good) - first_run(good[::-1])
+    return a / FPS, b / FPS
+
+
+def snap(t, cuts, lo, hi, forward):
+    """Move t onto the nearest shot change within SNAP_S (either side), inside [lo, hi]; on a tie prefer the side
+    that keeps more footage out of the previous/next shot (forward for a start, backward for an end)."""
+    near = [c for c in cuts if lo <= c <= hi and abs(c - t) <= SNAP_S]
+    if not near:
+        return t
+    return min(near, key=lambda c: (abs(c - t), (c < t) if forward else (c > t)))
+
+
 def smooth(v, k=FPS):
     out, acc = [], 0.0
     for i, x in enumerate(v):
@@ -96,9 +138,15 @@ def main():
     if tail and len(curve) / FPS > tail + 2 * MIN_LEN:
         curve = curve[: len(curve) - int(tail * FPS)]
     clip_len = len(curve) / FPS
-    length = max(MIN_LEN, min(MAX_LEN, clip_len - 2 * EDGE_S))
+    cuts = shot_changes(video)
+    # usable footage: no logos at the very edges, no title/credit/end cards at either end
+    p_lo, p_hi = picture_range(curve, luma_curve(video))
+    u_lo, u_hi = max(EDGE_S, p_lo), min(clip_len - EDGE_S, p_hi)
+    if u_hi - u_lo < MIN_LEN:                    # very short clip: fall back to the plain edges
+        u_lo, u_hi = EDGE_S, clip_len - EDGE_S
+    length = max(MIN_LEN, min(MAX_LEN, u_hi - u_lo))
     n = int(length * FPS)
-    lo, hi = int(EDGE_S * FPS), max(int(EDGE_S * FPS) + 1, len(curve) - int(EDGE_S * FPS) - n)
+    lo, hi = int(u_lo * FPS), max(int(u_lo * FPS) + 1, int(u_hi * FPS) - n + 1)
     # strongest sustained stretch: total motion, damped by the share of still frames (talking heads, title cards)
     best, best_i = -1.0, lo
     for i in range(lo, hi):
@@ -106,20 +154,28 @@ def main():
         score = sum(w) / n * (sum(1 for x in w if x > 3) / n)
         if score > best:
             best, best_i = score, i
-    start = best_i / FPS
-    # peaks for the voice reactions: biggest 1-s motion bursts, >=5 s apart, not in the first 4 s or last 5 s
+    # clean in and out points (owner, 2026-12-12): start on the first frame of a shot, end on the last frame of one
+    start = snap(best_i / FPS, cuts, u_lo, u_hi - MIN_LEN, forward=True)
+    end = snap(min(u_hi, start + length), cuts, start + MIN_LEN, min(u_hi, start + MAX_LEN), forward=False)
+    length = round(end - start, 2)
+    best_i, n = int(start * FPS), int(length * FPS)
+    # peaks for the voice reactions: biggest 1-s motion bursts, >=6 s apart, not in the first 4 s or last 5 s;
+    # 2 on short moments, 3 on long ones (owner: 2-3 reactions on the big hits)
+    want = 3 if length >= 40 else 2
     sm = smooth(curve[best_i:best_i + n])
     order = sorted(range(len(sm)), key=lambda i: -sm[i])
     peaks = []
     for i in order:
         t = i / FPS
-        if 4.0 <= t <= length - 5.0 and all(abs(t - p) >= 5.0 for p in peaks):
+        if 4.0 <= t <= length - 5.0 and all(abs(t - p) >= 6.0 for p in peaks):
             peaks.append(round(t, 2))
-        if len(peaks) == 2:
+        if len(peaks) == want:
             break
     peaks.sort()
-    print(f"clip {clip_len:.0f}s ({src['kind']}, audio {src['audio']}): moment {length:.0f}s from {start:.1f}s, "
-          f"score {best:.1f}, peaks {peaks}", flush=True)
+    shots = [round(c - start, 2) for c in cuts if start + 0.3 < c < end - 0.3]   # shot changes inside the moment
+    print(f"clip {clip_len:.0f}s ({src['kind']}, audio {src['audio']}): picture {p_lo:.1f}-{p_hi:.1f}s, "
+          f"moment {length:.0f}s from {start:.1f}s (on shot changes), score {best:.1f}, peaks {peaks}, "
+          f"{len(shots)} shot changes", flush=True)
 
     # whole frame, scaled DOWN to 1080 wide. Promo material (not scene clips) burns lyrics into the bottom band and
     # logos into the top corners, so for those trim a thin border; scene clips are shown untouched.
@@ -145,7 +201,8 @@ def main():
         t = j / FPS
         run(["ffmpeg", "-y", "-ss", f"{t:.2f}", "-i", str(video), "-frames:v", "1", "-vf", "scale=640:-2",
              str(frames / f"f{k}.jpg")])
-    src.update(moment_start=start, moment_len=round(length, 2), peaks=peaks, motion_score=round(best, 2))
+    src.update(moment_start=start, moment_len=round(length, 2), peaks=peaks, motion_score=round(best, 2),
+               shots=shots, cut_version=2)
     (WORK / "source.json").write_text(json.dumps(src, ensure_ascii=False, indent=1), encoding="utf-8")
     print("wrote work/moment.mp4 and 3 frames", flush=True)
 

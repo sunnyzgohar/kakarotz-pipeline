@@ -82,6 +82,25 @@ def schedule(lines, planned):
     return times, t_free
 
 
+def sfx_events(video, rot, length, starts, lines):
+    """(time in the Short, effect, volume): a whoosh on each shot change (>= 1.2 s apart, not on top of a voice
+    reaction) and a soft impact under each reaction's big hit."""
+    err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
+                          "scale=320:-2,select='gt(scene,0.32)',showinfo", "-f", "null", "-"],
+                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
+    cuts = sorted(((float(t) - rot) % length) for t in re.findall(r"pts_time:([\d.]+)", err))
+    busy = [(st - 0.2, st + ln["dur"] + 0.1) for ln, st in zip(lines, starts)]
+    events, last = [], -9.0
+    for i, c in enumerate(cuts):
+        if c < 0.5 or c > length - 0.4 or c - last < 1.2 or any(a <= c <= b for a, b in busy):
+            continue
+        events.append((c - 0.12, ("whoosh-short", "whoosh-soft", "whoosh-medium-1s")[i % 3], 0.35))
+        last = c
+    for ln, st in zip(lines, starts):           # the reaction is spoken just before the hit (peak - 0.25 s)
+        events.append((st + 0.2, ("impact-soft-2", "impact-soft-3")[len(events) % 2], 0.55))
+    return events
+
+
 def main():
     CAPS.mkdir(parents=True, exist_ok=True)
     for f in CAPS.glob("*.png"):
@@ -95,7 +114,8 @@ def main():
     # straight on with no visible seam. Reaction times rotate with the picture.
     rot = script.get("cold_open")              # script.py already chose it (its viewer check saw this order)
     if rot is None:
-        rot = cold_open_start(WORK / "moment.mp4", src.get("peaks", []), length)
+        rot = (cold_open_start(WORK / "moment.mp4", src.get("peaks", []), length)
+               if src.get("kind") == "scene" else 0.0)  # cold open only for one continuous fight scene
     pairs = sorted(zip(lines, [(ln["at"] - rot) % length for ln in script["lines"]]), key=lambda p: p[1])
     lines = [p[0] for p in pairs]
     starts, voice_end = schedule(lines, [p[1] for p in pairs])
@@ -181,10 +201,20 @@ def main():
         else:
             fc.append(f"[1:a]aresample=48000,apad,atrim=0:{total:.2f},{dips}[bed]")
     else:
-        # no fade-out: the Short loops, so the music runs to the last frame
-        inputs += ["-stream_loop", "-1", "-i", str(ASSETS / "music" / "music-tension-22s.mp3")]
-        fc.append(f"[{n}:a]aresample=48000,volume=0.16,atrim=0:{total:.2f}[bed]")
-        n += 1
+        # Trailers/previews (owner, 2026-12-12): no music bed ("too loud") and never the trailer's own audio (its
+        # score is a Content ID match) - instead quiet CC0 whooshes on the shot changes and a soft impact on each
+        # big hit, so the edit still has sound.
+        fc.append(f"anullsrc=r=48000:cl=mono,atrim=0:{total:.2f}[silence]")
+        events = sfx_events(WORK / "moment.mp4", rot, length, starts, lines)
+        sfx_in = []
+        for t, name, vol in events:
+            inputs += ["-i", str(ASSETS / "sfx" / f"{name}.wav")]
+            ms = int(max(0.0, t) * 1000)
+            fc.append(f"[{n}:a]aresample=48000,volume={vol},adelay={ms}|{ms},apad[sx{n}]")
+            sfx_in.append(f"[sx{n}]")
+            n += 1
+        fc.append(f"[silence]{''.join(sfx_in)}amix=inputs={len(sfx_in) + 1}:duration=first:normalize=0[bed]")
+        print(f"sound: {len(events)} CC0 effects (whooshes on shot changes, impacts on hits), no music", flush=True)
     fc.append(f"[bed]{''.join(voice_in)}amix=inputs={len(voice_in) + 1}:duration=first:normalize=0,"
               f"atrim=0:{total:.2f}[amix]")
     fc.append("[amix]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")

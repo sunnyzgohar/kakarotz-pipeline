@@ -397,7 +397,8 @@ def main():
     vmodel, tmodel = pick(models, VISION_PREFERENCE), pick(models, TEXT_PREFERENCE)
     # VIEWER CHECK (owner, 2026-12-12): look at the Short the way a viewer will - cold open first, frames in played
     # order - and allow only names that are confirmed on screen
-    rot = cold_open_start(WORK / "moment.mp4", peaks, length)
+    # cold open + loop only for one continuous fight scene: on a trailer montage the wrap looks random (owner)
+    rot = cold_open_start(WORK / "moment.mp4", peaks, length) if src.get("kind") == "scene" else 0.0
     order = played_order(length, rot)
     times = [m for _, m in order]
     url = frame_sheet(times)

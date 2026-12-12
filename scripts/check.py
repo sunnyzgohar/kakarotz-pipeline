@@ -26,8 +26,8 @@ def main():
     else:
         dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
                                     str(video)], capture_output=True, text=True).stdout.strip() or 0)
-        if not 15 <= dur <= 60:
-            problems.append(f"length {dur:.1f}s is outside 15-60 s")
+        if not 12 <= dur <= 95:
+            problems.append(f"length {dur:.1f}s is outside 12-95 s")
         m = re.findall(r"I:\s+(-?[\d.]+) LUFS", probe(["-i", str(video), "-af", "ebur128"]))
         if not m or not -17.5 <= float(m[-1]) <= -10.5:
             problems.append(f"loudness {m[-1] if m else '?'} LUFS is off target (-14)")
