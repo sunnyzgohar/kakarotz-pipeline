@@ -113,6 +113,22 @@ def arc_for(title):
     return None, {}
 
 
+# Official series/arc names, read from the upload title (EN or JP). Most specific first.
+SERIES = [("Dragon Ball DAIMA", ["daima", "ダイマ"]),
+          ("Dragon Ball Super: Super Hero", ["super hero", "スーパーヒーロー"]),
+          ("Dragon Ball Super: Broly", ["super: broly", "super broly", "超 ブロリー", "超　ブロリー", "超ブロリー"]),
+          ("Dragon Ball Super: Beerus", ["super: beerus", "超 ビルス", "超　ビルス", "超ビルス"]),
+          ("Dragon Ball Super", ["dragon ball super", "ドラゴンボール超"]),
+          ("Dragon Ball GT", ["dragon ball gt", "ドラゴンボールgt"]),
+          ("Dragon Ball Z", ["dragon ball z", "ドラゴンボールz"]),
+          ("Dragon Ball", ["dragon ball", "ドラゴンボール"])]
+
+
+def series_of(title):
+    t = title.lower()
+    return next((name for name, keys in SERIES if any(k in t for k in keys)), "")
+
+
 def candidate_names(title):
     """Who MIGHT be in the clip: names in the upload title plus the arc's cast. Only candidates - a name may be used
     only after the viewer check confirms it on screen (2026-12-12: a Daima teaser got "Supreme Kai" from the cast
@@ -409,6 +425,11 @@ def main():
         raise SystemExit("no usable script after 3 attempts")
     s["problems"], s["seen"], s["allowed_names"], s["frame_times"] = problems, seen, sorted(allowed), times
     s["cold_open"] = rot                         # render.py uses the same start the viewer check looked at
+    # owner, 2026-12-12: the title also carries the official series name (always true, and what people search for)
+    # - added AFTER the names/picture checks, because it names the source, not who is on screen
+    series = series_of(src["title"])
+    if series and series.lower() not in s["title"].lower():
+        s["title"] = f"{s['title']} | {series}"
     s["words"] = sum(words(ln["text"]) for ln in s["lines"])
     (WORK / "script.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"TITLE: {s['title']}\nLABEL: {s['screen_text']}\nHOOK TEXT (on screen): {s['hook_text']}\n"
