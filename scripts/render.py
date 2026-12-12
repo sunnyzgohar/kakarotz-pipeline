@@ -82,9 +82,13 @@ def schedule(lines, planned):
     return times, t_free
 
 
+WHOOSH_GAP = 4.0
+
+
 def sfx_events(video, rot, length, starts, lines):
-    """(time in the Short, effect, volume): a whoosh on each shot change (>= 1.2 s apart, not on top of a voice
-    reaction) and a soft impact under each reaction's big hit."""
+    """(time in the Short, effect, volume): a whoosh on shot changes - at most one every WHOOSH_GAP s (a trailer can
+    cut 2x a second: a whoosh on each would be constant noise), never on top of a voice reaction - and a soft
+    impact under each reaction's big hit."""
     err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
                           "scale=320:-2,select='gt(scene,0.32)',showinfo", "-f", "null", "-"],
                          capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
@@ -92,7 +96,7 @@ def sfx_events(video, rot, length, starts, lines):
     busy = [(st - 0.2, st + ln["dur"] + 0.1) for ln, st in zip(lines, starts)]
     events, last = [], -9.0
     for i, c in enumerate(cuts):
-        if c < 0.5 or c > length - 0.4 or c - last < 1.2 or any(a <= c <= b for a, b in busy):
+        if c < 0.5 or c > length - 0.4 or c - last < WHOOSH_GAP or any(a <= c <= b for a, b in busy):
             continue
         events.append((c - 0.12, ("whoosh-short", "whoosh-soft", "whoosh-medium-1s")[i % 3], 0.35))
         last = c
