@@ -27,8 +27,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
+from coldopen import cold_open_start, played_order
 from names import JP_NAMES, names_in
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,41 +111,39 @@ def arc_for(title):
     return None, {}
 
 
-def allowed_names(title):
+def candidate_names(title):
+    """Who MIGHT be in the clip: names in the upload title plus the arc's cast. Only candidates - a name may be used
+    only after the viewer check confirms it on screen (2026-12-12: a Daima teaser got "Supreme Kai" from the cast
+    list although he never appears)."""
     _, cast = arc_for(title)
     ok = names_in(title) | {en for jp, en in JP_NAMES.items() if jp in title}
     for n in cast:
         ok |= {p.strip() for p in n.split("/")}
-    ok |= {n.split()[0] for n in ok if " " in n and n.split()[1].isdigit()}   # "Gamma 1" also allows "Gamma"
     return ok
 
 
-def frame_times(length, peaks, n=6):
-    """Where to look: just after the hook starts, every action peak, the closing seconds; filled evenly to n."""
-    times = sorted({round(t, 2) for t in [min(1.0, length / 4), *[p for p in peaks if 0 < p < length],
-                                          max(length - 1.5, 0.1)]})
-    for _ in range(n):                           # bounded: a very short clip cannot loop forever
-        if len(times) >= n or len(times) < 2:
-            break
-        a, b = max(zip(times, times[1:]), key=lambda ab: ab[1] - ab[0])   # split the widest gap
-        times = sorted(set(times) | {round((a + b) / 2, 2)})
-    return times[:n]
+def with_base_names(names):
+    return set(names) | {n.split()[0] for n in names if " " in n and n.split()[1].isdigit()}   # "Gamma 1" -> "Gamma"
 
 
-def frame_sheet(times):
-    """Frames grabbed from the moment itself (not the 3 the PC cut), tiled 3 x 2 into one image for the vision model."""
+def frame_sheet(times, cols=4, tw=400, th=225):
+    """Frames grabbed from the moment itself, in the order given (the viewer's order), numbered 1..n in the corner
+    and tiled into one image for the vision model."""
     tiles = []
     for i, t in enumerate(times):
         out = WORK / f"look_{i}.jpg"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(WORK / "moment.mp4"),
-                        "-frames:v", "1", "-vf", "scale=480:270:force_original_aspect_ratio=decrease,"
-                        "pad=480:270:(ow-iw)/2:(oh-ih)/2", str(out)], check=True)
-        tiles.append(Image.open(out).convert("RGB"))
+                        "-frames:v", "1", "-vf", f"scale={tw}:{th}:force_original_aspect_ratio=decrease,"
+                        f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2", str(out)], check=True)
+        tile = Image.open(out).convert("RGB")
         out.unlink()
-    cols = 3
-    sheet = Image.new("RGB", (480 * cols, 270 * ((len(tiles) + cols - 1) // cols)))
+        d = ImageDraw.Draw(tile)
+        d.rectangle([0, 0, 34, 26], fill=(0, 0, 0))
+        d.text((6, 5), str(i + 1), fill=(255, 255, 0))
+        tiles.append(tile)
+    sheet = Image.new("RGB", (tw * cols, th * ((len(tiles) + cols - 1) // cols)))
     for i, t in enumerate(tiles):
-        sheet.paste(t, (480 * (i % cols), 270 * (i // cols)))
+        sheet.paste(t, (tw * (i % cols), th * (i // cols)))
     buf = io.BytesIO()
     sheet.save(buf, "JPEG", quality=85)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -158,17 +157,32 @@ def vision(model, url, text, max_tokens=400):
     return re.sub(r"<think>.*?</think>", "", r["choices"][0]["message"]["content"], flags=re.S).strip()
 
 
-def describe(model, url, title, n):
-    arc, cast = arc_for(title)
-    msg = (f"These are {n} frames in time order (left to right, top row first) from one official Dragon Ball clip "
-           f"titled: {title!r}. In 2-3 plain sentences, say what happens. Name a character only if they match the "
-           "cast below; otherwise describe them. Ignore on-screen text or logos. Smoke or dust is NOT an energy "
-           "blast; coloured clothing is NOT an aura. Only call something a beam if you see a bright projectile.")
-    if arc:
-        msg += (f"\nThis clip is from the {arc} arc. Characters in it look like this:\n"
-                + "\n".join(f"- {n}: {d}" for n, d in cast.items()))
-    text = vision(model, url, msg)
-    return f"(Arc: {arc}) {text}" if arc else text
+VIEWER = """You are a viewer watching a YouTube Short. These {n} numbered frames are what you see, IN ORDER (frame 1
+first). Frames 1-3 play under the opening text. The footage is from an official Dragon Ball upload titled {title!r}
+- but the upload title is NOT proof of who is on screen: judge only by what the frames show.
+
+Possible characters and how they look (from the story arc - many of them will NOT be in these frames):
+{cast}
+
+Reply JSON only:
+{{"seen": "2-3 plain sentences: what a viewer actually sees happen, frame by frame where it matters",
+  "opening": "one sentence: what is on screen in frames 1-3",
+  "characters": [{{"name": "<one of the names above>", "frames": [<frame numbers>]}}]}}
+List a character ONLY if they are clearly visible and clearly match the description in at least one frame. A small
+figure, a silhouette, someone you are not sure about, or a name that is only in the title: leave them out. Ignore
+on-screen text and logos. Smoke or dust is not an energy blast; coloured clothing is not an aura."""
+
+
+def view_like_a_viewer(model, url, title, candidates, n):
+    """What a viewer sees, and which candidate characters are CONFIRMED on screen (only these may be named)."""
+    _, cast = arc_for(title)
+    lines = [f"- {c}: {cast.get(c) or next((d for k, d in cast.items() if c in k.split(' / ')), 'as in the anime')}"
+             for c in sorted(candidates)]
+    reply = vision(model, url, VIEWER.format(n=n, title=title, cast="\n".join(lines) or "- (none known)"), 700)
+    v = json.loads(re.search(r"\{.*\}", reply, re.S).group(0))
+    seen = [c.get("name", "") for c in v.get("characters", []) if isinstance(c, dict) and c.get("frames")]
+    confirmed = {c for c in candidates if c in seen}
+    return v.get("seen", ""), v.get("opening", ""), confirmed
 
 
 PROMPT = """You write the text for a YouTube Short on KAKAROTZ, a Dragon Ball fan channel. The SCENE is the star:
@@ -176,10 +190,11 @@ about {length:.0f} seconds of the official clip plays with its own sound. The ow
 gut reactions on the big hits, like a fan gasping next to you - no narration, no sentences, no questions spoken.
 These are famous moments fans have already watched, so never ask who wins or who would win.
 
-OFFICIAL UPLOAD TITLE (tells you who and which story - but the seconds shown are only PART of that clip, so the
-event in the title may not be on screen): {title}
-ROUGH LOOK AT THE FRAMES (may be wrong about who is who - never trust it for names): {seen}
-NAMES YOU MAY USE (no other Dragon Ball name at all): {names}
+OFFICIAL UPLOAD TITLE (which story - but the seconds shown are only PART of that clip, so people and events in the
+title may NOT be on screen): {title}
+WHAT A VIEWER SEES, in watch order (the Short opens on its biggest hit): {seen}
+NAMES CONFIRMED ON SCREEN - the only Dragon Ball names you may use anywhere: {names}
+If no names are confirmed, name NOBODY: write about what is seen ("this power", "this clash", "the new look").
 
 IMPORTANT: never claim a specific action happens in these seconds ("Beerus slaps Bulma", "Goku blasts him", "she
 transforms"). The viewer sees the clip; a claimed action that is not on screen looks fake.
@@ -187,7 +202,8 @@ transforms"). The viewer sees the clip; a claimed action that is not on screen l
 Write:
 - "hook_text": ON-SCREEN text for the first seconds (never spoken), 3 to 6 words, a bold take that stays true whatever
   part of the clip is shown - a character's nature, the stakes or the mood. Examples: "You do NOT make Beerus angry"
-  / "A god's temper is no joke" / "Pan is tougher than she looks". Only listed names.
+  / "A god's temper is no joke" / "Pan is tougher than she looks". Only listed names. It shows over the OPENING
+  frames (see "Under the opening text" above), so it must fit what is on screen there.
 - "reactions": exactly {n_react} spoken reactions, one per big hit, in order. Each is a sound with at most 2 words:
   mostly pure sounds ("Ohh!", "Whoa!", "Wow!", "Ha!") and now and then a 1-2 word gut reaction ("No way!",
   "Brutal!", "Oh come on!"). No names, no description. ONE sound tag at the very start: [surprise-oh]
@@ -195,7 +211,8 @@ Write:
   (sad only for a loss). Vary them - never the same reaction twice.
 - "comment": one line for the video DESCRIPTION inviting comments: an opinion or a memory, 6 to 14 words, only listed
   names. Good: "Was this the hardest-hitting moment of the whole arc?" / "Where were you when you first saw this?" /
-  "Is this Beerus at his scariest?" NEVER who wins, who would win or who is stronger.
+  "Is this Beerus at his scariest?" NEVER who wins, who would win or who is stronger, and never an "X or Y" choice
+  between characters.
 - "title": a YouTube title under 60 characters with listed names and a take or the story, but no claimed action
   (good: "Beerus Is Not Someone You Anger" / "Piccolo vs Pan: Training Day"; bad: "Beerus Slaps Bulma").
 - "screen_text": 2-4 words of big text that sits above the clip the whole time (a punchy label, no claimed action).
@@ -211,14 +228,18 @@ Reply with JSON only:
 {{"title": "...", "screen_text": "...", "hook_text": "...", "comment": "...",
   "reactions": [{{"mood": "...", "text": "..."}}]}}"""
 
-PICTURE = """These {n} frames (time order, left to right, top row first) are the whole moment a YouTube Short shows.
-Its text is below. Flag a piece ONLY if the frames clearly CONTRADICT it - e.g. it names someone who is plainly not
-in any frame, or claims an action, glow, beam or form that is plainly absent. Hype, opinions and questions are fine.
-If you cannot tell, it is fine. Reply JSON only: {{"ok": true|false, "wrong": ["<piece>: <why>", ...]}}
+PICTURE = """You are a viewer. These {n} numbered frames are the YouTube Short in the order you watch it; frames 1-3
+are on screen while the OPENING TEXT shows. Check the text below the way a viewer would:
+- a CHARACTER named anywhere must be clearly visible in the frames (the opening text: in frames 1-3). Not clearly
+  visible, or you are unsure = WRONG.
+- an ACTION, glow, beam, power-up, form or event it states must be visible. Not visible or unsure = WRONG.
+- the OPENING TEXT must fit what frames 1-3 show.
+- pure hype, mood words and opinions that claim nothing checkable are fine.
+Reply JSON only: {{"ok": true|false, "wrong": ["<piece>: <why>", ...]}}
 
 TITLE: {title}
 LABEL: {screen_text}
-HOOK: {hook}"""
+OPENING TEXT: {hook}"""
 
 REACTION_FALLBACK = {"excited": ["[surprise-wa] Whoa!", "[surprise-oh] Ohh!", "[surprise-ah] Wow!", "[surprise-oh] No way!"],
                      "intense": ["[surprise-oh] Ohh!", "[surprise-wa] Brutal!", "[surprise-ah] Ouch!", "[surprise-wa] Whoa!"],
@@ -289,6 +310,8 @@ def problems_with(s, allowed, n_react):
         out.append(f"comment line is {len(s['comment'].split())} words")
     if WHO_WINS.search(s["comment"]) or WHO_WINS.search(s["hook_text"]):
         out.append("asks who wins - fans already watched this fight")
+    if re.search(r"\bor\b", s["comment"], re.I) and len(names_in(s["comment"])) >= 2:
+        out.append("comment is an 'X or Y' pick between characters - ask an opinion or memory instead")
     for label, text in [("title", s["title"]), ("label", s["screen_text"]), ("hook", s["hook_text"]),
                         ("comment", s["comment"])]:
         # also read it in Title Case: a label is often ALL CAPS ("BELMOD ATTACKS"), which a case-sensitive match misses
@@ -303,11 +326,19 @@ def main():
     length, peaks = float(src.get("moment_len", 20)), src.get("peaks", [])
     models = [m["id"] for m in call("/models")["data"]]
     vmodel, tmodel = pick(models, VISION_PREFERENCE), pick(models, TEXT_PREFERENCE)
-    times = frame_times(length, peaks)
+    # VIEWER CHECK (owner, 2026-12-12): look at the Short the way a viewer will - cold open first, frames in played
+    # order - and allow only names that are confirmed on screen
+    rot = cold_open_start(WORK / "moment.mp4", peaks, length)
+    order = played_order(length, rot)
+    times = [m for _, m in order]
     url = frame_sheet(times)
-    seen = describe(vmodel, url, src["title"], len(times))
-    allowed = allowed_names(src["title"])
-    print(f"frames at {times}\n[{vmodel}] sees: {seen}\nnames allowed: {sorted(allowed) or 'none'}", flush=True)
+    candidates = candidate_names(src["title"])
+    seen, opening, confirmed = view_like_a_viewer(vmodel, url, src["title"], candidates, len(times))
+    allowed = with_base_names(confirmed)
+    seen = f"{seen} Under the opening text: {opening}"
+    print(f"viewer frames (short s -> moment s): {order}\n[{vmodel}] viewer sees: {seen}\n"
+          f"candidates: {sorted(candidates) or 'none'} -> confirmed on screen: {sorted(confirmed) or 'NOBODY'}",
+          flush=True)
     n_react = 3 if len(peaks) >= 3 else 2        # owner: 2-3 reactions, on the big hits only
     at = react_times(length, peaks, n_react)
     s, problems = None, ["no script written"]
@@ -347,6 +378,7 @@ def main():
     if s is None:
         raise SystemExit("no usable script after 3 attempts")
     s["problems"], s["seen"], s["allowed_names"], s["frame_times"] = problems, seen, sorted(allowed), times
+    s["cold_open"] = rot                         # render.py uses the same start the viewer check looked at
     s["words"] = sum(words(ln["text"]) for ln in s["lines"])
     (WORK / "script.json").write_text(json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"TITLE: {s['title']}\nLABEL: {s['screen_text']}\nHOOK TEXT (on screen): {s['hook_text']}\n"

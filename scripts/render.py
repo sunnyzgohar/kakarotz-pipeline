@@ -20,6 +20,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from coldopen import cold_open_start
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work"
 ASSETS = ROOT / "assets"
@@ -80,27 +82,6 @@ def schedule(lines, planned):
     return times, t_free
 
 
-def cold_open_start(video, peaks, length, lead=0.6):
-    """Where the Short starts: just before the BIGGEST hit. cut.py keeps its two peaks in time order, so measure
-    which one has more motion (mean frame difference over 1 s) in the moment itself. 0 = no rotation."""
-    peaks = [p for p in peaks if lead + 0.5 < p < length - 2.0]
-    if not peaks:
-        return 0.0
-    err = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(video), "-an", "-vf",
-                          "fps=10,scale=160:-2,format=gray,tblend=all_mode=difference,signalstats,"
-                          "metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace").stderr
-    motion = [float(x) for x in re.findall(r"YAVG=([\d.]+)", err)]
-
-    def strength(p):
-        w = motion[max(0, int((p - 0.5) * 10)):int((p + 0.5) * 10)]
-        return sum(w) / len(w) if w else 0.0
-    big = max(peaks, key=strength)
-    print(f"cold open: biggest hit at {big:.1f}s (motion {', '.join(f'{p:.1f}s={strength(p):.1f}' for p in peaks)})",
-          flush=True)
-    return round(big - lead, 2)
-
-
 def main():
     CAPS.mkdir(parents=True, exist_ok=True)
     for f in CAPS.glob("*.png"):
@@ -112,7 +93,9 @@ def main():
     # COLD OPEN + SEAMLESS LOOP (owner, 2026-12-12): the Short starts just before the biggest hit, plays to the end
     # of the moment, cuts to its start (the build-up) and stops exactly where it began - so YouTube's replay runs
     # straight on with no visible seam. Reaction times rotate with the picture.
-    rot = cold_open_start(WORK / "moment.mp4", src.get("peaks", []), length)
+    rot = script.get("cold_open")              # script.py already chose it (its viewer check saw this order)
+    if rot is None:
+        rot = cold_open_start(WORK / "moment.mp4", src.get("peaks", []), length)
     pairs = sorted(zip(lines, [(ln["at"] - rot) % length for ln in script["lines"]]), key=lambda p: p[1])
     lines = [p[0] for p in pairs]
     starts, voice_end = schedule(lines, [p[1] for p in pairs])
