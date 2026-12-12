@@ -126,7 +126,7 @@ def with_base_names(names):
     return set(names) | {n.split()[0] for n in names if " " in n and n.split()[1].isdigit()}   # "Gamma 1" -> "Gamma"
 
 
-def frame_sheet(times, cols=4, tw=400, th=225):
+def frame_sheet(times, cols=4, tw=416, th=234):   # even sizes: an odd tile height breaks ffmpeg's pad on some clips
     """Frames grabbed from the moment itself, in the order given (the viewer's order), numbered 1..n in the corner
     and tiled into one image for the vision model."""
     tiles = []
@@ -197,7 +197,9 @@ NAMES CONFIRMED ON SCREEN - the only Dragon Ball names you may use anywhere: {na
 If no names are confirmed, name NOBODY: write about what is seen ("this power", "this clash", "the new look").
 
 IMPORTANT: never claim a specific action happens in these seconds ("Beerus slaps Bulma", "Goku blasts him", "she
-transforms"). The viewer sees the clip; a claimed action that is not on screen looks fake.
+transforms"). The viewer sees the clip; a claimed action that is not on screen looks fake. Never write "X vs Y",
+"showdown" or "clash" unless WHAT A VIEWER SEES says those two fight each other - two characters in separate shots
+are not a match-up.
 
 Write:
 - "hook_text": ON-SCREEN text for the first seconds (never spoken), 3 to 6 words, a bold take that stays true whatever
@@ -233,6 +235,8 @@ are on screen while the OPENING TEXT shows. Check the text below the way a viewe
 - a CHARACTER named anywhere must be clearly visible in the frames (the opening text: in frames 1-3). Not clearly
   visible, or you are unsure = WRONG.
 - an ACTION, glow, beam, power-up, form or event it states must be visible. Not visible or unsure = WRONG.
+- "X vs Y", "showdown", "clash", "rivalry" or any fight BETWEEN two characters claims they face or fight EACH OTHER
+  in these frames. Both merely appearing in separate shots is not enough = WRONG.
 - the OPENING TEXT must fit what frames 1-3 show.
 - pure hype, mood words and opinions that claim nothing checkable are fine.
 Reply JSON only: {{"ok": true|false, "wrong": ["<piece>: <why>", ...]}}
